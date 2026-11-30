@@ -44,7 +44,7 @@ zipflight/
       telemetry/IMU.l1.parquet       # min/max level for high-rate types (decision 0004)
       canonical/track.parquet        # 5 Hz lat, lon, alt, speed, heading
       canonical/signals.parquet      # 10 Hz merged canonical signals
-      media/dvr.proxy.mp4            # 720p, H.264, 1 s keyframes
+      media/dvr.proxy.mp4            # 720p, H.264, 1 s keyframes, no B-frames; replay always uses it
       media/dvr.thumb.jpg
       media/dvr.audio.wav            # 8 kHz mono, used by sync, deletable
       params.param                   # parameter snapshot as text

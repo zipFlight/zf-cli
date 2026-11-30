@@ -24,10 +24,10 @@ guesses, not commitments. Total: about 14 weeks.
 | Item | Status |
 |---|---|
 | Workspace skeleton, `zf-*` crates, `zf` CLI | Done; `cargo test`, `clippy` and `fmt` pass |
-| Tauri app shell and React frontend | Written; frontend builds; **Tauri side not yet compiled** (no WebKitGTK on the build machine) |
+| Tauri app shell and React frontend | Done; runs on the Linux workstation and shows log probe results (Tauri 2.13, Rust 1.92 or newer) |
 | AGPL `LICENSE`, `CONTRIBUTING.md`, `deny.toml` | Done; `cargo deny` not yet run |
 | CI workflow | Written as `ci/github-ci.yml`; move it to `.github/workflows/ci.yml` |
-| Spike 1: video in the Linux webview | Open: needs a desktop with a screen |
+| Spike 1: video in the Linux webview | Done: [decision 0001](decisions/0001-video-webview.md) |
 | Spike 2: ffmpeg GPL build | Open |
 | Spike 3: log parser crates | Done: [decision 0003](decisions/0003-log-parsers.md) |
 | Spike 4: DuckDB over Parquet | Done: [decision 0004](decisions/0004-duckdb-parquet.md) |

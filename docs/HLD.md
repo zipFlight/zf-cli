@@ -186,7 +186,7 @@ Decided on 2026-11-29: the desktop app is open source under **AGPL-3.0-or-later*
 
 | Risk | Impact | Spike or mitigation |
 |---|---|---|
-| Video playback in WebKitGTK on Linux depends on installed GStreamer codecs | Replay may not play H.264 on some distros | Spike in week 1. Fallback: generate VP9/WebM proxies, or bundle codecs in the AppImage |
+| Video playback in WebKitGTK on Linux depends on installed GStreamer codecs | Replay may not play H.264 on some distros | Works on the test workstation with Tauri 2.13 (decision 0001). Fallback: VP9/WebM proxies. Verify packaged builds in M7 |
 | GPL obligations for the bundled ffmpeg | Non-compliant releases | Reproducible ffmpeg build in CI; ship licence texts and a link to the exact source with every release |
 | Sync accuracy without usable audio (many DVRs record none) | Wrong alignment | Confidence score, always-available manual nudge, second method based on image motion vs gyro |
 | PX4 ULog parser maturity in Rust | Extra work | Evaluate existing crates in the spike; the format is documented and can be implemented in-house |

@@ -13,12 +13,15 @@
   --warning: #fbb315;
   --hover: rgba(0, 0, 0, 0.045);
   --selected: rgba(37, 125, 224, 0.12);
+  /* Tells the webview to draw its own controls (menus, date pickers, scrollbars) to match. */
+  color-scheme: light;
   font: 14px/1.45 system-ui, sans-serif;
   color: var(--ink);
   background: var(--page);
 }
+/* Dark: when the system asks for it and the user has not chosen light, or when chosen. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --page: #0b0b0b;
     --surface: #191919;
     --ink: #efefef;
@@ -29,7 +32,21 @@
     --accent: #6aabf1;
     --hover: rgba(255, 255, 255, 0.06);
     --selected: rgba(51, 140, 237, 0.2);
+    color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --page: #0b0b0b;
+  --surface: #191919;
+  --ink: #efefef;
+  --ink-2: #9c9c9c;
+  --line: #303030;
+  --axis: #474747;
+  --series: #338ced;
+  --accent: #6aabf1;
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(51, 140, 237, 0.2);
+  color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -68,8 +85,25 @@ input, select, textarea {
   padding: 0.35rem 0.5rem;
   border-radius: 6px;
   border: 1px solid var(--axis);
-  background: var(--surface);
+  background-color: var(--surface);
+  color: var(--ink);
 }
+/* The system's own drop-down ignores the colours above in some webviews (white on white in
+   WebKitGTK), so the closed control is drawn here, arrow included. */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 1.7rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%),
+    linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
+  background-position: calc(100% - 0.85rem) 55%, calc(100% - 0.55rem) 55%;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
+}
+select option { background-color: var(--surface); color: var(--ink); }
+.segmented { display: inline-flex; border: 1px solid var(--axis); border-radius: 6px; overflow: hidden; }
+.segmented button { border: none; border-radius: 0; border-left: 1px solid var(--axis); }
+.segmented button:first-child { border-left: none; }
 :focus-visible { outline: 2px solid var(--series); outline-offset: 1px; }
 
 .app { height: 100%; display: flex; flex-direction: column; }
@@ -115,7 +149,7 @@ th.num button.sort { float: right; }
 .thumb circle { fill: var(--surface); stroke: var(--series); stroke-width: 2; }
 .thumb.empty { background: repeating-linear-gradient(135deg, var(--page), var(--page) 5px, var(--line) 5px, var(--line) 6px); }
 .track-large { margin: 0.8rem 0; }
-.track-large .thumb { width: 100%; height: auto; }
+.track-large .thumb { width: 100%; height: auto; max-height: 260px; }
 
 .badges { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; }
 .nowrap .badges { flex-wrap: nowrap; }
@@ -144,17 +178,25 @@ th.num button.sort { float: right; }
 .job progress { width: 12rem; accent-color: var(--series); }
 
 .panel {
-  width: 420px; flex: none; overflow: auto; position: relative;
+  flex: none; overflow: auto; position: relative;
   padding: 1rem 1.2rem 2rem;
+  background: var(--surface);
+}
+/* The bar between list and panel; drag it to give the panel more or less room. */
+.resizer {
+  flex: none; width: 7px; cursor: col-resize; touch-action: none;
   background: var(--surface); border-left: 1px solid var(--line);
 }
+.resizer:hover, .resizer.dragging, .resizer:focus-visible { background: var(--selected); border-left-color: var(--series); outline: none; }
+.resizing { user-select: none; cursor: col-resize; }
 .panel .close { position: absolute; top: 0.6rem; right: 0.8rem; border: none; background: none; font-size: 1.4rem; line-height: 1; padding: 0.1rem 0.4rem; }
 .panel p { margin: 0.2rem 0 0.6rem; }
 .editable { width: 100%; border-color: transparent; background: transparent; margin: 0.15rem 0; }
 .editable:hover { border-color: var(--line); }
 .editable:focus { border-color: var(--axis); background: var(--page); }
 .editable.title { font-size: 1.25rem; font-weight: 650; padding-left: 0.2rem; margin-left: -0.2rem; width: calc(100% - 2rem); }
-textarea.editable { resize: vertical; }
+textarea.editable { resize: vertical; display: block; }
+textarea.editable.title { resize: none; overflow: hidden; line-height: 1.25; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem 1rem; margin: 1rem 0; }
 .stats dt { font-size: 0.78rem; color: var(--ink-2); }
 .stats dd { margin: 0; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
@@ -168,7 +210,8 @@ textarea.editable { resize: vertical; }
 .plot-title { display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600; }
 .plot-readout { font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: pre; }
 .plot-empty { font-size: 0.82rem; color: var(--ink-2); padding: 0.4rem 0; }
-.plot svg { display: block; width: 100%; height: auto; touch-action: none; }
+.plot svg { display: block; touch-action: none; }
+.plot { min-width: 0; overflow: hidden; }
 .plot .series { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
 .plot .grid { stroke: var(--line); stroke-width: 1; }
 .plot .tick { fill: var(--ink-2); font-size: 10px; font-variant-numeric: tabular-nums; }

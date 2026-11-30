@@ -16,7 +16,7 @@ const EVENT_ICON: Record<EventRow["kind"], string> = {
 };
 
 /** Side panel for one flight: what the user wrote, what the log says, how it went. */
-export default function FlightPanel(props: { flightId: string; onClose: () => void; onChanged: () => void }) {
+export default function FlightPanel(props: { flightId: string; width: number; onClose: () => void; onChanged: () => void }) {
   const { flightId } = props;
   const [flight, setFlight] = useState<FlightDetail | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -59,13 +59,13 @@ export default function FlightPanel(props: { flightId: string; onClose: () => vo
 
   if (failure && !flight) {
     return (
-      <aside className="panel">
+      <aside className="panel" style={{ width: props.width }}>
         <button className="close" onClick={props.onClose} aria-label="Close">×</button>
         <p className="error">{failure}</p>
       </aside>
     );
   }
-  if (!flight) return <aside className="panel"><p className="muted">Loading…</p></aside>;
+  if (!flight) return <aside className="panel" style={{ width: props.width }}><p className="muted">Loading…</p></aside>;
 
   const start = startText(flight);
   const shownEvents = allEvents ? events : events.filter((e) => e.kind !== "message" || e.severity >= 2);
@@ -74,9 +74,9 @@ export default function FlightPanel(props: { flightId: string; onClose: () => vo
   const log = flight.files.find((f) => f.role === "log");
 
   return (
-    <aside className="panel">
+    <aside className="panel" style={{ width: props.width }}>
       <button className="close" onClick={props.onClose} aria-label="Close">×</button>
-      <EditableText className="title" value={flight.title} placeholder="Title" onSave={(title) => save({ title })} />
+      <EditableText wrap className="title" value={flight.title} placeholder="Title" onSave={(title) => save({ title })} />
       <p className="muted">
         {start.text}
         {start.estimated && <span title="The log has no GPS time; this date comes from the folder name or was typed in."> (estimated)</span>}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EventRow, FlightRow } from "./api";
 import { clock } from "./format";
 
@@ -99,7 +99,18 @@ type PlotProps = {
  * Serious events are ticks along the top; the pointer shows the value at its time.
  */
 export function OverviewPlot({ title, unit, digits, t, values, events, cursor, onCursor }: PlotProps) {
-  const [width, height, left, top, bottom] = [372, 96, 38, 8, 16];
+  // Drawn at the panel's real width, so a wider panel shows more of the curve at the same
+  // text size instead of a magnified picture.
+  const frame = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(372);
+  useEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setWidth(Math.max(200, Math.round(el.clientWidth))));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const [height, left, top, bottom] = [110, 38, 8, 16];
   const ref = useRef<SVGSVGElement>(null);
   const geometry = useMemo(() => {
     const present = values.filter((v): v is number => v != null);
@@ -122,11 +133,11 @@ export function OverviewPlot({ title, unit, digits, t, values, events, cursor, o
       }
     });
     return { d, x, y, lo, hi, tEnd };
-  }, [t, values]);
+  }, [t, values, width]);
 
   if (!geometry) {
     return (
-      <div className="plot">
+      <div className="plot" ref={frame}>
         <div className="plot-title">{title}</div>
         <div className="plot-empty">Not in this log</div>
       </div>
@@ -141,14 +152,14 @@ export function OverviewPlot({ title, unit, digits, t, values, events, cursor, o
     onCursor(s >= 0 && s <= 1 ? s * tEnd : null);
   };
   return (
-    <div className="plot">
+    <div className="plot" ref={frame}>
       <div className="plot-title">
         {title}
         <span className="plot-readout">
           {index >= 0 ? `${clock(t[index])}  ${at == null ? "–" : `${at.toFixed(digits)} ${unit}`}` : unit}
         </span>
       </div>
-      <svg ref={ref} viewBox={`0 0 ${width} ${height}`} onPointerMove={move} onPointerLeave={() => onCursor(null)}>
+      <svg ref={ref} width={width} height={height} viewBox={`0 0 ${width} ${height}`} onPointerMove={move} onPointerLeave={() => onCursor(null)}>
         {[hi - (hi - lo) * 0.08, lo + (hi - lo) * 0.08].map((v) => (
           <g key={v}>
             <line className="grid" x1={left} x2={width - 4} y1={y(v)} y2={y(v)} />
@@ -175,11 +186,27 @@ export function EditableText(props: {
   value: string | null;
   placeholder: string;
   multiline?: boolean;
+  /** One paragraph that wraps and grows with its text; Enter saves. For long titles. */
+  wrap?: boolean;
   className?: string;
   onSave: (value: string) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? props.value ?? "";
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!props.wrap || !el) return;
+    const fit = () => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight + 2}px`;
+    };
+    fit();
+    // The panel can be resized, which changes where the text wraps.
+    const observer = new ResizeObserver(fit);
+    observer.observe(el.parentElement ?? el);
+    return () => observer.disconnect();
+  }, [shown, props.wrap]);
   const commit = () => {
     if (draft !== null && draft.trim() !== (props.value ?? "")) props.onSave(draft);
     setDraft(null);
@@ -191,6 +218,14 @@ export function EditableText(props: {
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(e.target.value),
     onBlur: commit,
   };
+  if (props.wrap) {
+    return (
+      <textarea ref={area} rows={1} {...common} onKeyDown={(e) => {
+        if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+        if (e.key === "Escape") { setDraft(null); e.currentTarget.blur(); }
+      }} />
+    );
+  }
   if (props.multiline) return <textarea rows={3} {...common} />;
   return (
     <input {...common} onKeyDown={(e) => {

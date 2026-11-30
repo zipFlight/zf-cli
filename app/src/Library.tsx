@@ -9,6 +9,7 @@ import FlightPanel from "./FlightPanel";
 import { distance, duration, fixed, startText } from "./format";
 import { Badges, Stars, TrackThumb } from "./widgets";
 
+const PANEL_MIN = 340;
 const FLAGS = [
   { id: "failsafe", label: "▲ Failsafe" },
   { id: "error", label: "● Error" },
@@ -41,6 +42,34 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
   const [result, setResult] = useState<JobDone | null>(null);
   const [dropping, setDropping] = useState(false);
   const request = useRef(0);
+  const [panelWidth, setPanelWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("zf.panelWidth"));
+      return saved >= PANEL_MIN ? saved : 420;
+    } catch {
+      return 420;
+    }
+  });
+  const [dragging, setDragging] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  // The panel may take most of the window but always leaves the list a usable strip.
+  const clampWidth = (w: number) => {
+    const room = (container.current?.clientWidth ?? 1200) - 320;
+    return Math.round(Math.max(PANEL_MIN, Math.min(w, Math.max(PANEL_MIN, room))));
+  };
+  const resizeTo = (w: number) => {
+    const width = clampWidth(w);
+    setPanelWidth(width);
+    try {
+      localStorage.setItem("zf.panelWidth", String(width));
+    } catch {
+      // The width then lasts until the app is closed.
+    }
+  };
+  const dragTo = (e: React.PointerEvent) => {
+    const box = container.current!.getBoundingClientRect();
+    resizeTo(box.right - e.clientX);
+  };
   const { onLibraryChanged, copyLogs } = props;
 
   const load = useCallback(() => {
@@ -98,7 +127,7 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
   const empty = props.library.flights === 0;
 
   return (
-    <div className={`library ${selected ? "with-panel" : ""}`}>
+    <div ref={container} className={`library ${selected ? "with-panel" : ""} ${dragging ? "resizing" : ""}`}>
       <div className="main">
         <div className="toolbar">
           <input type="search" placeholder="Search title, notes, place, vehicle" value={filter.text ?? ""}
@@ -215,7 +244,21 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
         )}
       </div>
       {selected && (
-        <FlightPanel flightId={selected} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
+        <div className={`resizer ${dragging ? "dragging" : ""}`} role="separator" aria-orientation="vertical"
+          aria-label="Width of the flight panel" aria-valuenow={panelWidth} tabIndex={0}
+          title="Drag to resize; double-click to reset"
+          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setDragging(true); }}
+          onPointerMove={(e) => dragging && dragTo(e)}
+          onPointerUp={() => setDragging(false)}
+          onPointerCancel={() => setDragging(false)}
+          onDoubleClick={() => resizeTo(420)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") resizeTo(panelWidth + 40);
+            if (e.key === "ArrowRight") resizeTo(panelWidth - 40);
+          }} />
+      )}
+      {selected && (
+        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
       )}
     </div>
   );

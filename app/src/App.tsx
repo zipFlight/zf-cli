@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorText, inDesktopApp, pickFolder, type AppInfo, type LibraryInfo } from "./api";
 import { duration } from "./format";
 import Library from "./Library";
+import { applyTheme, storedTheme, type Theme } from "./theme";
 import VideoTest from "./VideoTest";
 
 type Screen = "library" | "settings" | "video";
@@ -33,6 +34,11 @@ export default function App() {
   const [failure, setFailure] = useState<string | null>(null);
   const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
   const [path, setPath] = useState("");
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const chooseTheme = (t: Theme) => {
+    setTheme(t);
+    applyTheme(t);
+  };
 
   const refresh = useCallback(() => {
     api.libraryInfo().then(setLibrary).catch((err) => {
@@ -109,6 +115,15 @@ export default function App() {
           {chooser}
           {library && (
             <>
+              <h3>Appearance</h3>
+              <div className="segmented" role="group" aria-label="Theme">
+                {([["system", "System"], ["light", "Light"], ["dark", "Dark"]] as [Theme, string][]).map(([id, label]) => (
+                  <button key={id} className={theme === id ? "active" : ""} aria-pressed={theme === id}
+                    onClick={() => chooseTheme(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
               <h3>Importing</h3>
               <label className="check">
                 <input type="checkbox" checked={copyLogs} onChange={(e) => setCopyLogs(e.target.checked)} />

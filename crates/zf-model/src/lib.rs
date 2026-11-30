@@ -149,6 +149,9 @@ pub enum Error {
     Corrupt { offset: u64, reason: String },
     #[error("operation cancelled")]
     Cancelled,
+    /// The consumer of the parsed data failed (for example a full disk while writing).
+    #[error("could not store parsed data: {0}")]
+    Sink(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -160,6 +163,7 @@ impl Error {
             Error::UnsupportedFormat(_) => "ingest.unsupported_format",
             Error::Corrupt { .. } => "ingest.corrupt",
             Error::Cancelled => "job.cancelled",
+            Error::Sink(_) => "ingest.sink",
             Error::Io(_) => "io",
         }
     }

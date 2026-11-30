@@ -8,8 +8,17 @@ Websites: zipflight.org, zipflight.eu
 
 ## Status
 
-Milestone M0 (skeleton and spikes). The workspace builds and the app shell opens, but there is
-no importer, library or replay yet. See [docs/MVP_PLAN.md](docs/MVP_PLAN.md).
+Milestone M1 (ingest and store). ArduPilot logs import into a library from the command line; the
+desktop app does not use the library yet, and there is no replay. See
+[docs/MVP_PLAN.md](docs/MVP_PLAN.md).
+
+```
+zf import --library ~/ZipFlight ~/logs/*.BIN   # add --link to leave the originals where they are
+zf list   --library ~/ZipFlight
+zf verify --library ~/ZipFlight --hashes
+```
+
+`ZF_LIBRARY` can replace `--library`. The first build compiles DuckDB and takes a while.
 
 ## Layout
 
@@ -17,8 +26,9 @@ no importer, library or replay yet. See [docs/MVP_PLAN.md](docs/MVP_PLAN.md).
 |---|---|
 | `crates/zf-model` | Shared types: time model, log schemas, events, errors |
 | `crates/zf-ingest` | Log parser interface, format detection and the ArduPilot DataFlash parser |
-| `crates/zf-store`, `zf-sync`, `zf-media`, `zf-render` | Placeholders for later milestones |
-| `crates/zf-cli` | `zf` command-line tool (`zf probe`, `zf inspect`) |
+| `crates/zf-store` | The library: DuckDB catalog, Parquet telemetry, import, verify |
+| `crates/zf-sync`, `zf-media`, `zf-render` | Placeholders for later milestones |
+| `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`) |
 | `app/` | Desktop app: Tauri 2 shell in `app/src-tauri`, React frontend in `app/src` |
 | `spikes/` | M0 experiments, a separate Cargo workspace |
 | `tools/` | [ap2mcap.py](tools/README.md), the ArduPilot-to-MCAP converter |

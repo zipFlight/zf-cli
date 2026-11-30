@@ -42,7 +42,7 @@ zipflight/
       telemetry/BAT.parquet
       telemetry/...                  # one file per message type
       telemetry/IMU.l1.parquet       # min/max level for high-rate types (decision 0004)
-      canonical/track.parquet        # 5 Hz lat, lon, alt, speed, heading
+      canonical/track.parquet        # GPS fixes as logged: t_us, lat, lon, alt_m, speed_ms
       canonical/signals.parquet      # 10 Hz merged canonical signals
       media/dvr.proxy.mp4            # 720p, H.264, 1 s keyframes, no B-frames; replay always uses it
       media/dvr.thumb.jpg
@@ -53,9 +53,34 @@ zipflight/
   staging/                           # in-flight imports, cleared at start-up
 ```
 
-`flight_id` is a ULID. Paths stored in the catalog are relative to the library root.
+`flight_id` is the first 16 hex digits of the log's BLAKE3 hash, so the same log gets the same id
+in every library and importing it twice is a no-op. Flights whose log has no GPS time go under
+`flights/undated/`. Paths stored in the catalog are relative to the library root.
+
+An import writes everything under `staging/<flight_id>/`, moves the folder into place with one
+rename once the log has parsed completely, and then writes the catalog rows in one transaction.
+If that transaction fails the folder is removed again, so folder and catalog never disagree.
 
 ## 3. Catalog schema (DuckDB)
+
+**As built (M1).** The schema the code creates is `crates/zf-store/src/schema.rs` (version 1); it
+is the reference where it differs from the draft below. The differences:
+
+- No `REFERENCES` constraints. DuckDB checks them eagerly inside a transaction, which gets in the
+  way of replacing a flight's rows in one go. Primary keys stay.
+- `flights` has four `DOUBLE` columns (`min_lon, min_lat, max_lon, max_lat`) instead of `bbox`,
+  and `track_preview` (JSON array of `[lat, lon]`, about 200 points) instead of a BLOB polyline.
+  It also records `utc_offset_us` (`t_us` + offset = Unix microseconds), `first_t_us`,
+  `last_t_us`, `messages`, `skipped_bytes` and `dir`.
+- `series` has `instance_field` (the column that holds the instance number, under the name the
+  log gave it, such as `I`, `Inst` or `C`) and `level_path`. There is no separate `inst` column in
+  the Parquet files.
+- A config is the hash of the parameter set **without** the parameters the autopilot rewrites
+  itself (`STAT_*`, `*_GND_PRESS`, `*_CALTEMP`, gyro offsets, `MOT_THST_HOVER`). With them, no two
+  flights would share a config. The per-flight `params.param` keeps every parameter.
+- Vehicles are matched by the board id in the log's boot messages.
+- `videos` and `jobs` are not created yet; they arrive with M3 and M2.
+- Distance and top speed count only while armed, so GPS wander on the ground is left out.
 
 ```sql
 CREATE TABLE schema_version (version INTEGER, applied_at TIMESTAMP);
@@ -293,8 +318,12 @@ Later phases add to the same table: rule-based health checks write events such a
 ## 4. Telemetry files
 
 - One Parquet file per message type, zstd level 3, row groups of about 64k rows.
-- Columns: `t_us BIGINT` first, `inst SMALLINT` when the message is multi-instance, then the
-  message fields with their native types. Strings stay strings.
+- Columns: `t_us BIGINT` first, then the message fields with their native types and logged
+  names. Strings stay strings. For multi-instance messages the instance number is one of those
+  fields; `series.instance_field` says which.
+- Message types logged above 200 Hz (and with at least 10,000 rows) also get
+  `<TYPE>.l1.parquet`: per 20 ms bucket and instance, `<field>_min` and `<field>_max` for every
+  numeric field. DuckDB writes it from the full file during import.
 - `canonical/signals.parquet` holds firmware-neutral signals at 10 Hz for the list view, overlays
   and later AI use:
 

@@ -24,8 +24,13 @@ zf-render = { path = "crates/zf-render" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
+# Store. Keep this set stable: any change that reaches libduckdb-sys triggers a long rebuild.
+duckdb = { version = "1", features = ["bundled", "parquet"] }
+arrow = { version = "60", default-features = false }
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+blake3 = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

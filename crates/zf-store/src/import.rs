@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Importing a flight log into a library.
+//!
+//! Everything is written to a staging directory first and moved into place only after the log
+//! has parsed completely, so a failed import leaves no half-written flight behind.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use arrow::array::{ArrayRef, Float64Array, Int64Array};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
+use parquet::arrow::ArrowWriter;
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::properties::WriterProperties;
+use zf_ingest::ardupilot::ArduPilotLog;
+use zf_ingest::{CancelToken, LogSource, MessageSink};
+use zf_model::{Event, FieldType, LogKind, MsgSchema, TimeUs, Value};
+
+use crate::catalog::{NewFlight, sql_ident, sql_string};
+use crate::error::{Result, StoreError};
+use crate::parquet_sink::{ParquetSink, SeriesInfo, TIME_COLUMN};
+use crate::summary::{FlightStats, SummarySink};
+use crate::{FLIGHTS_DIR, Library, STAGING_DIR, year_of_unix};
+
+/// Message types logged faster than this get a min/max level (decision 0004).
+const LEVEL_MIN_RATE_HZ: f64 = 200.0;
+/// ... if they are also long enough for the level to be worth having.
+const LEVEL_MIN_ROWS: u64 = 10_000;
+/// Width of one level bucket in microseconds (50 Hz).
+const LEVEL_BUCKET_US: i64 = 20_000;
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportOptions {
+    /// Leave the original file where it is and only record its path.
+    pub link: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportOutcome {
+    pub flight_id: String,
+    /// True when this exact file was imported before; nothing was written.
+    pub already_imported: bool,
+    pub messages: u64,
+    pub skipped_bytes: u64,
+    pub seconds: f64,
+}
+
+impl Library {
+    /// Imports one flight log. Importing the same file twice is a no-op.
+    pub fn import_log(
+        &mut self,
+        path: &Path,
+        options: &ImportOptions,
+        cancel: &CancelToken,
+    ) -> Result<ImportOutcome> {
+        let started = Instant::now();
+        let data = std::fs::read(path)?;
+        let source_bytes = data.len() as u64;
+        let file_id = blake3::hash(&data).to_hex().to_string();
+        if let Some(flight_id) = self.catalog.flight_of_file(&file_id)? {
+            return Ok(ImportOutcome {
+                flight_id,
+                already_imported: true,
+                messages: 0,
+                skipped_bytes: 0,
+                seconds: started.elapsed().as_secs_f64(),
+            });
+        }
+        let kind = zf_ingest::probe_bytes(&data).ok_or_else(|| {
+            zf_model::Error::UnsupportedFormat(format!(
+                "{} is not a known flight log",
+                path.display()
+            ))
+        })?;
+        if kind != LogKind::ArduPilotBin {
+            return Err(zf_model::Error::UnsupportedFormat(
+                "PX4 logs are not supported yet".into(),
+            )
+            .into());
+        }
+
+        let flight_id = file_id[..16].to_string();
+        let staging = self.root.join(STAGING_DIR).join(&flight_id);
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)?;
+        }
+        std::fs::create_dir_all(&staging)?;
+        let result = self.import_staged(
+            path,
+            data,
+            kind,
+            &file_id,
+            &flight_id,
+            &staging,
+            source_bytes,
+            options,
+            cancel,
+        );
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        let (messages, skipped_bytes) = result?;
+        Ok(ImportOutcome {
+            flight_id,
+            already_imported: false,
+            messages,
+            skipped_bytes,
+            seconds: started.elapsed().as_secs_f64(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import_staged(
+        &mut self,
+        path: &Path,
+        data: Vec<u8>,
+        kind: LogKind,
+        file_id: &str,
+        flight_id: &str,
+        staging: &Path,
+        source_bytes: u64,
+        options: &ImportOptions,
+        cancel: &CancelToken,
+    ) -> Result<(u64, u64)> {
+        // Parse once, feeding the Parquet writer and the summary together.
+        let telemetry = staging.join("telemetry");
+        let mut parquet = ParquetSink::new(&telemetry)?;
+        let mut summary = SummarySink::new();
+        let log_summary = {
+            let mut tee = Tee(&mut parquet, &mut summary);
+            ArduPilotLog::from_bytes(data).read(&mut tee, cancel)?
+        };
+        let series = parquet.finish()?;
+        let stats = summary.finish(&log_summary);
+
+        write_params(&staging.join("params.param"), &stats)?;
+        if !stats.track.is_empty() {
+            std::fs::create_dir_all(staging.join("canonical"))?;
+            write_track(&staging.join("canonical").join("track.parquet"), &stats)?;
+        }
+        let levels = self.write_levels(&telemetry, &series)?;
+
+        let source_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "log".into());
+        let source_rel_path = if options.link {
+            None
+        } else {
+            std::fs::create_dir_all(staging.join("source"))?;
+            std::fs::copy(path, staging.join("source").join(&source_name))?;
+            Some(format!("source/{source_name}"))
+        };
+
+        // Move into place, then record it. If the catalog write fails, take the folder away
+        // again so that folder and catalog never disagree.
+        let year = match stats.start_unix_us() {
+            Some(us) => year_of_unix(us / 1_000_000).to_string(),
+            None => "undated".to_string(),
+        };
+        let rel_dir = format!("{FLIGHTS_DIR}/{year}/{flight_id}");
+        let final_dir: PathBuf = self.root.join(&rel_dir);
+        if final_dir.exists() {
+            // Left over from an import whose catalog entry is gone.
+            std::fs::remove_dir_all(&final_dir)?;
+        }
+        std::fs::create_dir_all(final_dir.parent().expect("flight dir has a parent"))?;
+        std::fs::rename(staging, &final_dir)?;
+
+        let title = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let orig_path = path.to_string_lossy();
+        let recorded = self.catalog.insert_flight(&NewFlight {
+            flight_id,
+            file_id,
+            title: &title,
+            dir: &rel_dir,
+            autopilot: kind.autopilot(),
+            source_rel_path: source_rel_path.as_deref(),
+            source_orig_path: &orig_path,
+            source_name: &source_name,
+            source_bytes,
+            linked: options.link,
+            messages: log_summary.messages,
+            skipped_bytes: log_summary.skipped_bytes,
+            stats: &stats,
+            series: &series,
+            levels: &levels,
+        });
+        if let Err(err) = recorded {
+            let _ = std::fs::remove_dir_all(&final_dir);
+            return Err(err);
+        }
+        Ok((log_summary.messages, log_summary.skipped_bytes))
+    }
+
+    /// Writes a reduced copy (minimum and maximum per 20 ms bucket) of every high-rate message
+    /// type, so that plots of a whole flight stay fast. Returns `(msg_type, relative path)`.
+    fn write_levels(
+        &self,
+        telemetry: &Path,
+        series: &[SeriesInfo],
+    ) -> Result<Vec<(String, String)>> {
+        let mut levels = Vec::new();
+        for info in series
+            .iter()
+            .filter(|s| s.rate_hz() > LEVEL_MIN_RATE_HZ && s.rows >= LEVEL_MIN_ROWS)
+        {
+            let numeric: Vec<&str> = info
+                .fields
+                .iter()
+                .filter(|f| {
+                    !matches!(
+                        f.dtype,
+                        FieldType::Str | FieldType::I16Array | FieldType::Bool
+                    )
+                })
+                .filter(|f| Some(&f.name) != info.instance_field.as_ref() && f.name != "TimeUS")
+                .map(|f| f.name.as_str())
+                .collect();
+            if numeric.is_empty() {
+                continue;
+            }
+            let instance = info.instance_field.as_deref().map(sql_ident);
+            let mut select = Vec::new();
+            if let Some(inst) = &instance {
+                select.push(inst.clone());
+            }
+            select.push(format!(
+                "CAST(floor({TIME_COLUMN} / {LEVEL_BUCKET_US}) AS BIGINT) * {LEVEL_BUCKET_US} AS {TIME_COLUMN}"
+            ));
+            for name in &numeric {
+                let col = sql_ident(name);
+                select.push(format!(
+                    "min({col}) AS {}",
+                    sql_ident(&format!("{name}_min"))
+                ));
+                select.push(format!(
+                    "max({col}) AS {}",
+                    sql_ident(&format!("{name}_max"))
+                ));
+            }
+            // Group by position: the bucket expression reuses the name of the time column.
+            let keys = if instance.is_some() { "1, 2" } else { "1" };
+            let stem = info.file_name.trim_end_matches(".parquet");
+            let level_name = format!("{stem}.l1.parquet");
+            let sql = format!(
+                "COPY (SELECT {} FROM read_parquet({}) GROUP BY {keys} ORDER BY {keys})
+                 TO {} (FORMAT parquet, COMPRESSION zstd)",
+                select.join(", "),
+                sql_string(&telemetry.join(&info.file_name).to_string_lossy()),
+                sql_string(&telemetry.join(&level_name).to_string_lossy()),
+            );
+            self.catalog.connection().execute_batch(&sql)?;
+            levels.push((info.msg_type.clone(), format!("telemetry/{level_name}")));
+        }
+        Ok(levels)
+    }
+}
+
+/// Feeds two sinks from one parse.
+struct Tee<'a>(&'a mut dyn MessageSink, &'a mut dyn MessageSink);
+
+impl MessageSink for Tee<'_> {
+    fn schema(&mut self, schema: &MsgSchema) -> zf_model::Result<()> {
+        self.0.schema(schema)?;
+        self.1.schema(schema)
+    }
+    fn message(
+        &mut self,
+        id: u16,
+        t: TimeUs,
+        inst: Option<u8>,
+        values: &[Value],
+    ) -> zf_model::Result<()> {
+        self.0.message(id, t, inst, values)?;
+        self.1.message(id, t, inst, values)
+    }
+    fn param(&mut self, name: &str, value: f64) -> zf_model::Result<()> {
+        self.0.param(name, value)?;
+        self.1.param(name, value)
+    }
+    fn event(&mut self, event: &Event) -> zf_model::Result<()> {
+        self.0.event(event)?;
+        self.1.event(event)
+    }
+}
+
+/// Parameter snapshot in the `NAME,value` text format ground stations read.
+fn write_params(path: &Path, stats: &FlightStats) -> Result<()> {
+    let mut text = String::new();
+    for (name, value) in &stats.params {
+        text.push_str(&format!("{name},{value}\n"));
+    }
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// GPS track as its own small Parquet file, for maps and overlays.
+fn write_track(path: &Path, stats: &FlightStats) -> Result<()> {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new(TIME_COLUMN, DataType::Int64, false),
+        Field::new("lat", DataType::Float64, false),
+        Field::new("lon", DataType::Float64, false),
+        Field::new("alt_m", DataType::Float64, false),
+        Field::new("speed_ms", DataType::Float64, false),
+    ]));
+    let t = &stats.track;
+    let arrays: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from_iter_values(t.iter().map(|p| p.t_us))),
+        Arc::new(Float64Array::from_iter_values(t.iter().map(|p| p.lat))),
+        Arc::new(Float64Array::from_iter_values(t.iter().map(|p| p.lon))),
+        Arc::new(Float64Array::from_iter_values(t.iter().map(|p| p.alt_m))),
+        Arc::new(Float64Array::from_iter_values(t.iter().map(|p| p.speed_ms))),
+    ];
+    let props = WriterProperties::builder()
+        .set_compression(Compression::ZSTD(
+            ZstdLevel::try_new(3).map_err(StoreError::from)?,
+        ))
+        .build();
+    let mut writer = ArrowWriter::try_new(File::create(path)?, schema.clone(), Some(props))?;
+    writer.write(&RecordBatch::try_new(schema, arrays)?)?;
+    writer.close()?;
+    Ok(())
+}

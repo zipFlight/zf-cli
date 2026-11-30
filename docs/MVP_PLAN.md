@@ -41,8 +41,10 @@ guesses, not commitments. Total: about 14 weeks.
 | Event extraction for ArduPilot (modes, arming, failsafes, errors, crash, text) | Done for Copter, Plane and Rover mode tables; built into the code, not yet TOML tables |
 | `zf inspect <log> [--json]` and `tools/check_parser.py` | Done |
 | PX4 parser | Open |
-| Parquet sink, min/max levels, summary sink, canonical signals | Open |
-| Library layout, DuckDB schema, `zf import / list / verify` | Open |
+| Parquet sink, min/max levels, summary sink | Done; one parse feeds both sinks |
+| Library layout, DuckDB schema v1, staged import, `zf import / list / verify` | Done; four BFQ logs (88 MB) import in 1 to 2 s each, telemetry takes about 70% of the log's size |
+| Canonical `signals.parquet` (10 Hz merged signals) | Open; only `canonical/track.parquet` so far |
+| Date for flights without GPS time | Open; they import as undated, to be set by hand in the app |
 
 ## M0 spikes
 

@@ -9,6 +9,7 @@ use zf_ingest::ardupilot::ArduPilotLog;
 use zf_ingest::inspect::Inspection;
 use zf_ingest::{CancelToken, LogSource, LogSummary};
 use zf_model::{EventKind, LogKind};
+use zf_store::{ImportOptions, Library};
 
 #[derive(Parser)]
 #[command(name = "zf", version, about = "ZipFlight command-line tools")]
@@ -33,6 +34,34 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Import flight logs into a library.
+    Import {
+        /// Library folder; created when missing.
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Record where the originals are instead of copying them into the library.
+        #[arg(long)]
+        link: bool,
+        /// Flight logs (.bin).
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// List the flights in a library.
+    List {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Print the list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a library against its catalog.
+    Verify {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Also re-hash the stored originals.
+        #[arg(long)]
+        hashes: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -46,7 +75,124 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Import {
+            library,
+            link,
+            paths,
+        } => report(import(&library, link, &paths)),
+        Command::List { library, json } => report(list(&library, json)),
+        Command::Verify { library, hashes } => report(verify(&library, hashes)),
     }
+}
+
+/// Turns a command result into an exit code. `Ok(false)` means "ran, but found problems".
+fn report(result: zf_store::Result<bool>) -> ExitCode {
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(err) => {
+            eprintln!("error: {err} [{}]", err.code());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn import(library: &Path, link: bool, paths: &[PathBuf]) -> zf_store::Result<bool> {
+    let mut lib = Library::open(library)?;
+    let options = ImportOptions { link };
+    let mut all_ok = true;
+    for path in paths {
+        match lib.import_log(path, &options, &CancelToken::new()) {
+            Ok(o) if o.already_imported => {
+                println!(
+                    "{}: already in the library as {}",
+                    path.display(),
+                    o.flight_id
+                );
+            }
+            Ok(o) => println!(
+                "{}: imported as {} ({} messages, {:.2} s)",
+                path.display(),
+                o.flight_id,
+                o.messages,
+                o.seconds
+            ),
+            Err(err) => {
+                eprintln!("{}: {err} [{}]", path.display(), err.code());
+                all_ok = false;
+            }
+        }
+    }
+    Ok(all_ok)
+}
+
+fn list(library: &Path, json: bool) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    let flights = lib.flights()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&flights).expect("flights serialise")
+        );
+        return Ok(true);
+    }
+    println!(
+        "{:<16}  {:<19}  {:<12} {:>7} {:>7} {:>8} {:>6} {:>6} {:>6}  {:<8} title",
+        "flight",
+        "start (UTC)",
+        "vehicle",
+        "min",
+        "armed",
+        "dist m",
+        "alt m",
+        "m/s",
+        "mAh",
+        "flags"
+    );
+    let num =
+        |v: Option<f64>, digits: usize| v.map_or("-".to_string(), |v| format!("{v:.digits$}"));
+    for f in &flights {
+        let mut flags = Vec::new();
+        if f.crashes > 0 {
+            flags.push("crash");
+        }
+        if f.failsafes > 0 {
+            flags.push("failsafe");
+        }
+        if f.errors > 0 {
+            flags.push("error");
+        }
+        println!(
+            "{:<16}  {:<19}  {:<12} {:>7.1} {:>7} {:>8} {:>6} {:>6} {:>6}  {:<8} {}",
+            f.flight_id,
+            f.start_utc.as_deref().unwrap_or("no GPS time"),
+            f.vehicle.as_deref().unwrap_or("-"),
+            f.duration_s / 60.0,
+            num(f.armed_s.map(|s| s / 60.0), 1),
+            num(f.distance_m, 0),
+            num(f.max_alt_m, 1),
+            num(f.max_speed_ms, 1),
+            num(f.batt_used_mah, 0),
+            flags.join(","),
+            f.title.as_deref().unwrap_or(""),
+        );
+    }
+    println!("{} flights", flights.len());
+    Ok(true)
+}
+
+fn verify(library: &Path, hashes: bool) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    let problems = lib.verify(hashes)?;
+    for p in &problems {
+        println!("{p}");
+    }
+    println!(
+        "{} flights checked, {} problems",
+        lib.flights()?.len(),
+        problems.len()
+    );
+    Ok(problems.is_empty())
 }
 
 fn probe(paths: &[PathBuf]) -> ExitCode {

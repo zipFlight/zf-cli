@@ -339,6 +339,9 @@ impl<'a> Reader<'a> {
     }
 
     fn walk(&mut self, sink: &mut dyn MessageSink, cancel: &CancelToken) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let data = self.data;
         let mut pos = 0usize;
         while pos + HEADER_LEN <= data.len() {
@@ -392,7 +395,6 @@ impl<'a> Reader<'a> {
             }
         }
         self.summary.skipped_bytes += (data.len() - pos) as u64;
-        self.summary.last_t_us = self.last_t;
         Ok(())
     }
 
@@ -475,6 +477,8 @@ impl<'a> Reader<'a> {
                 self.seen_time = true;
             }
             self.last_t = t;
+            // The largest time seen, not the last: late metadata records may carry time zero.
+            self.summary.last_t_us = self.summary.last_t_us.max(t);
         }
         let t_us = self.last_t;
 

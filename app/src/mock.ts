@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Sample data for working on the screens in a browser, without the desktop shell.
+// Never loaded inside the app.
+import type { EventRow, FlightDetail, FlightFilter, FlightRow, FlightSort, JobDone, Overview } from "./api";
+
+function track(n: number, lat: number, lon: number, size: number, turns: number): [number, number][] {
+  return Array.from({ length: n }, (_, i) => {
+    const a = (i / (n - 1)) * Math.PI * 2 * turns;
+    const r = size * (0.4 + (0.6 * i) / n);
+    return [lat + r * Math.sin(a), lon + r * Math.cos(a) * 1.3];
+  });
+}
+
+function row(p: Partial<FlightRow> & { flight_id: string }): FlightRow {
+  return {
+    title: null, vehicle_id: "v4c2f8da305a0", vehicle: "MatekH743", start_utc: null, start_source: null,
+    duration_s: 0, armed_s: null, distance_m: null, max_alt_m: null, max_speed_ms: null,
+    batt_used_mah: null, batt_min_v: null, failsafes: 0, errors: 0, crashes: 0, markers: 0,
+    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, ...p,
+  };
+}
+
+let flights: FlightRow[] = [
+  row({ flight_id: "53fb9a00e3813afd", title: "00000083", start_utc: "2026-11-29 00:00:00", start_source: "path",
+        duration_s: 1663, armed_s: 1650, max_alt_m: 10.8, batt_min_v: 6.09, failsafes: 1, errors: 1,
+        rating: 4, location: "Field by the river" }),
+  row({ flight_id: "a37bb994d3438f88", title: "00000082", start_utc: "2026-11-29 00:00:00", start_source: "path",
+        duration_s: 1680, armed_s: 1662, max_alt_m: 8.2, batt_min_v: 6.06, failsafes: 1, errors: 1 }),
+  row({ flight_id: "13f6b4122494b9d7", title: "00000079", start_utc: "2026-11-28 00:00:00", start_source: "path",
+        duration_s: 2093, armed_s: 1710, max_alt_m: 24.3, batt_min_v: 6.04, failsafes: 1, errors: 1 }),
+  row({ flight_id: "bc2fdbba6ccfa48c", title: "Radio failsafe test", start_utc: "2026-11-21 11:36:55",
+        start_source: "gps", duration_s: 361, armed_s: 11, distance_m: 22, max_alt_m: 6.0, max_speed_ms: 6.6,
+        batt_min_v: 5.97, failsafes: 1, errors: 2, track_preview: track(40, 36.72, -4.42, 0.0001, 0.6) }),
+  row({ flight_id: "e74dc70a38e4f583", title: "First long-range loop", start_utc: "2026-11-20 11:43:42",
+        start_source: "gps", duration_s: 962, armed_s: 894, distance_m: 1218, max_alt_m: 15.6, max_speed_ms: 9.4,
+        batt_min_v: 5.99, errors: 1, rating: 5, track_preview: track(180, 36.72, -4.42, 0.002, 2.3) }),
+  row({ flight_id: "95b2e8b06d1f09ac", title: "sample_px4_events", vehicle_id: "v7551f40f0700", vehicle: "PX4_SITL",
+        start_utc: "2024-03-18 14:49:10", start_source: "gps", duration_s: 31, armed_s: 15, distance_m: 3,
+        max_alt_m: 2.2, max_speed_ms: 0.1, batt_min_v: 15.76, dir: "flights/2024/95b2e8b06d1f09ac",
+        track_preview: track(30, 47.3977, 8.5456, 0.00002, 1) }),
+  row({ flight_id: "0f1e2d3c4b5a6978", title: "bench test", start_utc: null, duration_s: 74, max_alt_m: 0.3,
+        batt_min_v: 7.9, dir: "flights/undated/0f1e2d3c4b5a6978" }),
+];
+const notes: Record<string, string> = {
+  "53fb9a00e3813afd": "New 2S F60 pack. MaixCAM on board (+12 g), no GPS. Same half hour as #82.",
+};
+
+function matches(f: FlightRow, filter: FlightFilter): boolean {
+  const words = (filter.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = [f.title, f.location, f.vehicle, notes[f.flight_id], f.flight_id].join(" ").toLowerCase();
+  if (!words.every((w) => hay.includes(w))) return false;
+  if (filter.vehicle_id && f.vehicle_id !== filter.vehicle_id) return false;
+  const day = f.start_utc?.slice(0, 10);
+  if (filter.date_from && (!day || day < filter.date_from)) return false;
+  if (filter.date_to && (!day || day > filter.date_to)) return false;
+  const flags = filter.flags ?? [];
+  const has: Record<string, number> = { failsafe: f.failsafes, error: f.errors, crash: f.crashes, marker: f.markers };
+  if (flags.length > 0 && !flags.some((flag) => has[flag] > 0)) return false;
+  if (filter.min_rating && (f.rating ?? 0) < filter.min_rating) return false;
+  return true;
+}
+
+function sorted(rows: FlightRow[], sort: FlightSort): FlightRow[] {
+  const key: Record<string, (f: FlightRow) => string | number | null> = {
+    start: (f) => f.start_utc, title: (f) => f.title?.toLowerCase() ?? null, duration: (f) => f.duration_s,
+    distance: (f) => f.distance_m, max_alt: (f) => f.max_alt_m, imported: (f) => f.flight_id,
+  };
+  const get = key[sort.by];
+  return [...rows].sort((a, b) => {
+    const [x, y] = [get(a), get(b)];
+    if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1;
+    return (x < y ? -1 : x > y ? 1 : 0) * (sort.descending ? -1 : 1);
+  });
+}
+
+function events(f: FlightRow): EventRow[] {
+  const e = (t_s: number, kind: EventRow["kind"], severity: number, text: string, code: string | null = null) =>
+    ({ event_id: Math.round(t_s * 10), t_us: t_s * 1e6, t_s, kind, severity, code, text, user_made: false });
+  const end = f.duration_s;
+  const list = [
+    e(0, "message", 0, "ArduCopter V4.7.0 (1511f271)"),
+    e(0, "message", 0, "MatekH743 001C003B 32335106 35363935"),
+    e(0.1, "mode", 0, "AltHold", "mode.althold"),
+  ];
+  if (f.failsafes > 0) {
+    list.push(e(end - 11, "failsafe", 2, "Battery failsafe", "failsafe.battery"));
+    list.push(e(end - 11, "error", 2, "Flight mode change failed: RTL", "mode.change_failed"));
+    list.push(e(end - 11, "mode", 0, "Land", "mode.land"));
+  }
+  list.push(e(end, "disarm", 0, "Disarmed", "disarm"));
+  return list;
+}
+
+function overview(f: FlightRow, signals: string[], buckets: number): Overview {
+  const n = Math.min(buckets, 300);
+  const t_s = Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * f.duration_s);
+  const shape: Record<string, (x: number) => number | null> = {
+    alt_rel: (x) => (f.max_alt_m ?? 5) * Math.sin(Math.PI * Math.min(1, x * 1.02)) ** 0.5 * (0.7 + 0.3 * Math.sin(x * 40)),
+    batt_v: (x) => 8.2 - 2.0 * x ** 1.4 - 0.05 * Math.sin(x * 90),
+    throttle: (x) => 0.22 + 0.11 * x + 0.02 * Math.sin(x * 70),
+    speed: (x) => (f.track_preview ? (f.max_speed_ms ?? 5) * Math.abs(Math.sin(x * 9)) : null),
+  };
+  return { t_s, signals: Object.fromEntries(signals.filter((s) => s in shape).map((s) => [s, t_s.map((_, i) => shape[s](i / n))])) };
+}
+
+const listeners: Record<string, ((payload: unknown) => void)[]> = {};
+const emit = (name: string, payload: unknown) => (listeners[name] ?? []).forEach((h) => h(payload));
+
+export function mockListen(name: string, handler: (payload: unknown) => void): () => void {
+  (listeners[name] ??= []).push(handler);
+  return () => { listeners[name] = listeners[name].filter((h) => h !== handler); };
+}
+
+let library: string | null = "/home/alex/ZipFlight";
+
+export async function mockCall(command: string, args: Record<string, unknown>): Promise<unknown> {
+  await new Promise((r) => setTimeout(r, 60));
+  const find = () => {
+    const f = flights.find((x) => x.flight_id === args.flightId);
+    if (!f) throw { code: "flight.missing", message: "This flight is no longer in the library." };
+    return f;
+  };
+  const detail = (f: FlightRow): FlightDetail => ({
+    ...f, notes: notes[f.flight_id] ?? null, firmware: f.vehicle === "PX4_SITL" ? "PX4 v1.15.0-dev (cb09dde6)" : "ArduCopter V4.7.0 (1511f271)",
+    autopilot: f.vehicle === "PX4_SITL" ? "px4" : "ardupilot", config_id: "c23d36d0c7cd1bf44", first_t_us: 0,
+    last_t_us: f.duration_s * 1e6, messages: Math.round(f.duration_s * 470), skipped_bytes: 0, imported_at: "2026-11-30 19:10:02",
+    files: [{ role: "log", name: `${f.title}.BIN`, orig_path: `/mnt/nfs_share/Projects/Drones/Telemetry/BFQ-LR4/${f.title}.BIN`, bytes: Math.round(f.duration_s * 18900), linked: false }],
+    series: ["ATT", "BARO", "BAT", "CTUN", "IMU", "RCIN", "RCOU", "VIBE"].map((m) => ({ msg_type: m, rows: Math.round(f.duration_s * 10), rate_hz: 10, fields: 9 })),
+  });
+  switch (command) {
+    case "app_info":
+      return { name: "ZipFlight", version: "0.1.0", license: "AGPL-3.0-or-later", library_path: library, default_library_path: "/home/alex/ZipFlight" };
+    case "library_info":
+    case "library_open":
+      if (command === "library_open") library = String(args.path);
+      return library && { root: library, schema_version: 2, flights: flights.length, vehicles: 2, total_duration_s: flights.reduce((s, f) => s + f.duration_s, 0) };
+    case "flights_list":
+      return sorted(flights.filter((f) => matches(f, (args.filter ?? {}) as FlightFilter)), (args.sort ?? { by: "start", descending: true }) as FlightSort);
+    case "vehicles_list":
+      return [
+        { vehicle_id: "v4c2f8da305a0", name: "MatekH743", kind: "copter", board: "MatekH743", frame: "QUAD/X", flights: 6 },
+        { vehicle_id: "v7551f40f0700", name: "PX4_SITL", kind: "copter", board: "PX4_SITL", frame: "Quadrotor", flights: 1 },
+      ];
+    case "flight_get":
+      return detail(find());
+    case "events_list":
+      return events(find()).filter((e) => e.severity >= Number(args.minSeverity ?? 0));
+    case "flight_update": {
+      const f = find();
+      const patch = args.patch as { title?: string; notes?: string; location?: string; rating?: number };
+      if (patch.title !== undefined) f.title = patch.title.trim() || null;
+      if (patch.location !== undefined) f.location = patch.location.trim() || null;
+      if (patch.rating !== undefined) f.rating = patch.rating || null;
+      if (patch.notes !== undefined) notes[f.flight_id] = patch.notes.trim();
+      return detail(f);
+    }
+    case "flight_delete":
+      flights = flights.filter((f) => f.flight_id !== args.flightId);
+      emit("library://changed", null);
+      return null;
+    case "flight_overview":
+      return overview(find(), args.signals as string[], Number(args.buckets));
+    case "import_paths": {
+      const total = 4;
+      for (let i = 0; i <= total; i++) {
+        setTimeout(() => {
+          emit("job://progress", { job_id: 1, done: i, total, current: i < total ? `/sample/logs/0000008${4 + i}.BIN` : null });
+          if (i === total) {
+            const done: JobDone = { job_id: 1, imported: 2, already_there: 1, dated: 0, undated: 1, cancelled: false, flight_ids: [],
+              failed: [{ path: "/sample/logs/holiday.bin", code: "ingest.unsupported_format", message: "unsupported or unrecognised log format: /sample/logs/holiday.bin is neither an ArduPilot .bin nor a PX4 .ulg log" }] };
+            emit("job://done", done);
+          }
+        }, 500 * (i + 1));
+      }
+      return 1;
+    }
+    default:
+      return null;
+  }
+}

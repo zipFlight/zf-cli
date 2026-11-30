@@ -8,15 +8,20 @@ pub mod dates;
 pub mod error;
 mod import;
 pub mod parquet_sink;
+pub mod query;
 pub mod schema;
 pub mod summary;
 
 use std::path::{Path, PathBuf};
 
-pub use catalog::{Catalog, FlightRow};
+pub use catalog::Catalog;
 pub use dates::{StartSource, parse_user_date};
 pub use error::{Result, StoreError};
 pub use import::{ImportOptions, ImportOutcome};
+pub use query::{
+    EventRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, LibraryInfo,
+    Overview, SortKey, VehicleRow,
+};
 pub use zf_model as model;
 
 const CATALOG_FILE: &str = "catalog.duckdb";

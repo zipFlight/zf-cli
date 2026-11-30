@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Typed access to the backend commands (docs/LLD.md section 8). Outside the desktop shell, as
+// in `npm run dev` opened in a browser, the same functions answer from sample data, so the
+// screens can be worked on without building the app.
+
+export type AppInfo = {
+  name: string;
+  version: string;
+  license: string;
+  library_path: string | null;
+  default_library_path: string | null;
+};
+export type LibraryInfo = {
+  root: string;
+  schema_version: number;
+  flights: number;
+  vehicles: number;
+  total_duration_s: number;
+};
+export type FlightRow = {
+  flight_id: string;
+  title: string | null;
+  vehicle_id: string | null;
+  vehicle: string | null;
+  start_utc: string | null;
+  start_source: "gps" | "user" | "path" | null;
+  duration_s: number;
+  armed_s: number | null;
+  distance_m: number | null;
+  max_alt_m: number | null;
+  max_speed_ms: number | null;
+  batt_used_mah: number | null;
+  batt_min_v: number | null;
+  failsafes: number;
+  errors: number;
+  crashes: number;
+  markers: number;
+  rating: number | null;
+  location: string | null;
+  track_preview: [number, number][] | null;
+  dir: string;
+};
+export type FlightDetail = FlightRow & {
+  notes: string | null;
+  firmware: string | null;
+  autopilot: string | null;
+  config_id: string | null;
+  first_t_us: number;
+  last_t_us: number;
+  messages: number | null;
+  skipped_bytes: number | null;
+  imported_at: string;
+  files: { role: string; name: string | null; orig_path: string | null; bytes: number | null; linked: boolean }[];
+  series: { msg_type: string; rows: number; rate_hz: number | null; fields: number }[];
+};
+export type EventRow = {
+  event_id: number;
+  t_us: number;
+  t_s: number;
+  kind: "mode" | "arm" | "disarm" | "failsafe" | "error" | "crash" | "message" | "marker";
+  severity: number;
+  code: string | null;
+  text: string | null;
+  user_made: boolean;
+};
+export type VehicleRow = {
+  vehicle_id: string;
+  name: string;
+  kind: string | null;
+  board: string | null;
+  frame: string | null;
+  flights: number;
+};
+export type FlightFilter = {
+  text?: string;
+  vehicle_id?: string;
+  date_from?: string;
+  date_to?: string;
+  flags?: string[];
+  min_rating?: number;
+};
+export type SortKey = "start" | "title" | "duration" | "distance" | "max_alt" | "imported";
+export type FlightSort = { by: SortKey; descending: boolean };
+export type FlightPatch = { title?: string; notes?: string; location?: string; rating?: number };
+export type Overview = { t_s: number[]; signals: Record<string, (number | null)[]> };
+export type ImportOptions = { link?: boolean; date?: string; reimport?: boolean };
+export type JobProgress = { job_id: number; done: number; total: number; current: string | null };
+export type JobDone = {
+  job_id: number;
+  imported: number;
+  already_there: number;
+  dated: number;
+  undated: number;
+  failed: { path: string; code: string; message: string }[];
+  cancelled: boolean;
+  flight_ids: string[];
+};
+export type ApiError = { code: string; message: string };
+
+export const inDesktopApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (inDesktopApp) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>(command, args);
+  }
+  const { mockCall } = await import("./mock");
+  return mockCall(command, args ?? {}) as Promise<T>;
+}
+
+/** Text for the user from whatever a command threw. */
+export function errorText(err: unknown): string {
+  if (err && typeof err === "object" && "message" in err) return String((err as ApiError).message);
+  return String(err);
+}
+
+export const api = {
+  appInfo: () => call<AppInfo>("app_info"),
+  libraryInfo: () => call<LibraryInfo | null>("library_info"),
+  libraryOpen: (path: string) => call<LibraryInfo>("library_open", { path }),
+  flights: (filter: FlightFilter, sort: FlightSort) => call<FlightRow[]>("flights_list", { filter, sort }),
+  vehicles: () => call<VehicleRow[]>("vehicles_list"),
+  flight: (flightId: string) => call<FlightDetail>("flight_get", { flightId }),
+  events: (flightId: string, minSeverity = 0) => call<EventRow[]>("events_list", { flightId, minSeverity }),
+  updateFlight: (flightId: string, patch: FlightPatch) =>
+    call<FlightDetail>("flight_update", { flightId, patch }),
+  deleteFlight: (flightId: string) => call<void>("flight_delete", { flightId }),
+  overview: (flightId: string, signals: string[], buckets: number) =>
+    call<Overview>("flight_overview", { flightId, signals, buckets }),
+  importPaths: (paths: string[], options: ImportOptions) => call<number>("import_paths", { paths, options }),
+  cancelJob: (jobId: number) => call<void>("job_cancel", { jobId }),
+};
+
+/** Subscribes to a backend event; returns the function that ends the subscription. */
+export async function onEvent<T>(name: string, handler: (payload: T) => void): Promise<() => void> {
+  if (inDesktopApp) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<T>(name, (e) => handler(e.payload));
+  }
+  const { mockListen } = await import("./mock");
+  return mockListen(name, handler as (payload: unknown) => void);
+}
+
+/** Lets the user pick log files or a folder. Empty when they cancel or outside the app. */
+export async function pickLogs(folder: boolean): Promise<string[]> {
+  if (!inDesktopApp) return folder ? ["/sample/logs"] : ["/sample/logs/00000084.BIN"];
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = folder
+    ? await open({ directory: true, multiple: true })
+    : await open({ multiple: true, filters: [{ name: "Flight logs", extensions: ["bin", "BIN", "ulg", "ULG"] }] });
+  if (!picked) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!inDesktopApp) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: true, multiple: false });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** Calls `handler` with the paths of files and folders dropped on the window. */
+export async function onFilesDropped(
+  handler: (paths: string[]) => void,
+  hovering: (over: boolean) => void,
+): Promise<() => void> {
+  if (!inDesktopApp) return () => {};
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((event) => {
+    const p = event.payload;
+    if (p.type === "enter" || p.type === "over") hovering(true);
+    else if (p.type === "leave") hovering(false);
+    else if (p.type === "drop") {
+      hovering(false);
+      if (p.paths.length > 0) handler(p.paths);
+    }
+  });
+}

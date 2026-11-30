@@ -1,81 +1,134 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { useCallback, useEffect, useState } from "react";
+import { api, errorText, inDesktopApp, pickFolder, type AppInfo, type LibraryInfo } from "./api";
+import { duration } from "./format";
+import Library from "./Library";
 import VideoTest from "./VideoTest";
 
-type AppInfo = { name: string; version: string; license: string };
-type ProbeResult = { path: string; autopilot: string | null; error: string | null };
+type Screen = "library" | "settings" | "video";
+
+function useStored(key: string, initial: boolean): [boolean, (v: boolean) => void] {
+  const [value, setValue] = useState(() => {
+    try {
+      const saved = localStorage.getItem(key);
+      return saved === null ? initial : saved === "1";
+    } catch {
+      return initial;
+    }
+  });
+  return [value, (v) => {
+    setValue(v);
+    try {
+      localStorage.setItem(key, v ? "1" : "0");
+    } catch {
+      // The choice then lasts until the app is closed.
+    }
+  }];
+}
 
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [results, setResults] = useState<ProbeResult[]>([]);
+  const [library, setLibrary] = useState<LibraryInfo | null | undefined>(undefined);
+  const [screen, setScreen] = useState<Screen>("library");
   const [failure, setFailure] = useState<string | null>(null);
-  const [tab, setTab] = useState<"logs" | "video">("logs");
+  const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
+  const [path, setPath] = useState("");
 
-  useEffect(() => {
-    invoke<AppInfo>("app_info").then(setInfo).catch((e) => setFailure(String(e)));
+  const refresh = useCallback(() => {
+    api.libraryInfo().then(setLibrary).catch((err) => {
+      setLibrary(null);
+      setFailure(errorText(err));
+    });
   }, []);
 
-  async function pickLogs() {
+  useEffect(() => {
+    api.appInfo().then((i) => {
+      setInfo(i);
+      setPath(i.library_path ?? i.default_library_path ?? "");
+    }).catch((err) => setFailure(errorText(err)));
+    refresh();
+  }, [refresh]);
+
+  const open = (target: string) => {
     setFailure(null);
-    try {
-      const picked = await open({
-        multiple: true,
-        filters: [{ name: "Flight logs", extensions: ["bin", "BIN", "ulg"] }],
-      });
-      if (!picked) return;
-      const paths = Array.isArray(picked) ? picked : [picked];
-      setResults(await invoke<ProbeResult[]>("probe_files", { paths }));
-    } catch (e) {
-      setFailure(String(e));
-    }
-  }
+    api.libraryOpen(target).then((lib) => {
+      setLibrary(lib);
+      setPath(lib.root);
+      setScreen("library");
+    }).catch((err) => setFailure(errorText(err)));
+  };
+  const browse = () => pickFolder().then((picked) => picked && setPath(picked));
+
+  const chooser = (
+    <div className="chooser">
+      <label htmlFor="library-path">Library folder</label>
+      <div className="row">
+        <input id="library-path" value={path} onChange={(e) => setPath(e.target.value)} spellCheck={false} />
+        {inDesktopApp && <button onClick={browse}>Browse…</button>}
+        <button className="primary" onClick={() => open(path)} disabled={!path.trim()}>
+          {library ? "Open" : "Create or open"}
+        </button>
+      </div>
+      <p className="muted small">
+        A plain folder: one catalog file, and per flight the telemetry as Parquet files and a copy of the log.
+        An existing library is opened; an empty or new folder becomes one.
+      </p>
+    </div>
+  );
 
   return (
-    <main>
-      <h1>ZipFlight</h1>
-      <p className="muted">
-        {info ? `${info.name} ${info.version} · ${info.license}` : "Starting…"}
-      </p>
-      <nav>
-        <button className={tab === "logs" ? "active" : ""} onClick={() => setTab("logs")}>
-          Logs
-        </button>{" "}
-        <button className={tab === "video" ? "active" : ""} onClick={() => setTab("video")}>
-          Video test
-        </button>
-      </nav>
-      {tab === "video" ? (
-        <VideoTest />
-      ) : (
-        <>
-          <p>
-            Skeleton build. Importing, the library and replay arrive in later milestones. For now you
-            can check that the app recognises your flight logs.
-          </p>
-          <button onClick={pickLogs}>Choose flight logs…</button>
-          {failure && <p className="error">{failure}</p>}
-          {results.length > 0 && (
-            <table>
-              <thead>
-                <tr>
-                  <th>File</th>
-                  <th>Format</th>
-                </tr>
-              </thead>
-              <tbody>
-                {results.map((r) => (
-                  <tr key={r.path}>
-                    <td>{r.path}</td>
-                    <td>{r.error ?? r.autopilot ?? "not recognised"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+    <div className="app">
+      <header>
+        <span className="brand">ZipFlight</span>
+        {library && (
+          <span className="muted small">
+            {library.flights} {library.flights === 1 ? "flight" : "flights"} · {duration(library.total_duration_s)} logged · {library.root}
+          </span>
+        )}
+        <span className="spacer" />
+        <nav>
+          <button className={screen === "library" ? "tab active" : "tab"} onClick={() => setScreen("library")}>Library</button>
+          <button className={screen === "settings" ? "tab active" : "tab"} onClick={() => setScreen("settings")}>Settings</button>
+        </nav>
+      </header>
+
+      {failure && <p className="error banner">{failure}</p>}
+
+      {library === undefined ? (
+        <p className="muted center">Starting…</p>
+      ) : screen === "video" ? (
+        <div className="page"><VideoTest /></div>
+      ) : screen === "settings" || library === null ? (
+        <div className="page">
+          {library === null ? (
+            <>
+              <h2>Where should your flights live?</h2>
+              <p>ZipFlight keeps everything in one folder on this computer. Nothing is sent anywhere.</p>
+            </>
+          ) : <h2>Settings</h2>}
+          {chooser}
+          {library && (
+            <>
+              <h3>Importing</h3>
+              <label className="check">
+                <input type="checkbox" checked={copyLogs} onChange={(e) => setCopyLogs(e.target.checked)} />
+                Copy logs into the library
+              </label>
+              <p className="muted small">
+                On: the library is complete by itself and can be backed up as one folder. Off: the library only
+                remembers where each log was, which saves space but breaks if the files move.
+              </p>
+              <h3>About</h3>
+              <p className="muted small">
+                {info ? `${info.name} ${info.version} · ${info.license}` : ""} · library format {library.schema_version}
+                {" · "}<button className="link" onClick={() => setScreen("video")}>Video playback test</button>
+              </p>
+            </>
           )}
-        </>
+        </div>
+      ) : (
+        <Library library={library} copyLogs={copyLogs} onLibraryChanged={refresh} />
       )}
-    </main>
+    </div>
   );
 }

@@ -48,6 +48,19 @@ guesses, not commitments. Total: about 14 weeks.
 | Date for flights without GPS time | Done: `--date`, else a date in the file's path; marked as estimated |
 | Schema migrations, `zf import --reimport`, `zf remove` | Done; schema version 2 |
 
+## M2 status (2026-11-30)
+
+| Item | Status |
+|---|---|
+| Queries: flight list with filters and sort, flight detail, events, edit, overview, vehicles (`zf-store/src/query.rs`) | Done, tested |
+| Tauri commands and import job with progress, cancel and `library://changed` | Done; compiles and passes clippy, not yet run by hand |
+| Library screen: table, track thumbnails, event badges, search, vehicle, date and flag filters, sort | Done |
+| Import from the app: files, folders, drag and drop; result summary with reasons for failures | Done |
+| Flight panel: title, rating, place, notes, statistics, track, overview plots with event ticks, event list, remove | Done |
+| Settings: library folder, copy or link | Done; units still to come |
+| Card view, tags, map of all tracks with bounding-box filter | Open |
+| Types exported with `specta`; TanStack Query and Zustand | Not used so far: types are written by hand in `app/src/api.ts`, state is plain React. To revisit when the flight page (M3) adds the playback clock |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.

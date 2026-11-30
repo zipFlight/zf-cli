@@ -8,8 +8,8 @@ Websites: zipflight.org, zipflight.eu
 
 ## Status
 
-Milestone M1 (ingest and store). ArduPilot (`.bin`) and PX4 (`.ulg`) logs import into a library from the command line; the
-desktop app does not use the library yet, and there is no replay. See
+Milestone M2 (library UI), first slice. ArduPilot (`.bin`) and PX4 (`.ulg`) logs import into a library, from the command line or in the desktop app. The app lists,
+filters and edits flights and shows an overview of each; there is no video or replay yet. See
 [docs/MVP_PLAN.md](docs/MVP_PLAN.md).
 
 ```

@@ -4,37 +4,14 @@
 use std::path::Path;
 
 use duckdb::{Connection, params};
-use serde::Serialize;
 use zf_model::{Event, EventKind, FieldType, Severity};
 
 use crate::dates::StartSource;
 use crate::error::{Result, StoreError};
 use crate::parquet_sink::SeriesInfo;
+use crate::query::{FlightFilter, FlightRow, FlightSort};
 use crate::schema::{MIGRATIONS, SCHEMA_VERSION};
 use crate::summary::FlightStats;
-
-/// One row of the flight list.
-#[derive(Debug, Clone, Serialize)]
-pub struct FlightRow {
-    pub flight_id: String,
-    pub title: Option<String>,
-    pub vehicle: Option<String>,
-    pub start_utc: Option<String>,
-    /// `gps` when the time comes from the log; `user` or `path` when it is a date supplied from
-    /// outside, which is only as exact as that source.
-    pub start_source: Option<String>,
-    pub duration_s: f64,
-    pub armed_s: Option<f64>,
-    pub distance_m: Option<f64>,
-    pub max_alt_m: Option<f64>,
-    pub max_speed_ms: Option<f64>,
-    pub batt_used_mah: Option<f64>,
-    pub batt_min_v: Option<f64>,
-    pub failsafes: i64,
-    pub errors: i64,
-    pub crashes: i64,
-    pub dir: String,
-}
 
 /// Everything the catalog records about a new flight.
 pub struct NewFlight<'a> {
@@ -413,39 +390,7 @@ impl Catalog {
 
     /// All flights, newest first; flights without a date come last.
     pub fn list_flights(&self) -> Result<Vec<FlightRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT f.flight_id, f.title, v.name,
-                    strftime(f.start_utc, '%Y-%m-%d %H:%M:%S'),
-                    f.duration_s, f.armed_s, f.distance_m, f.max_alt_m, f.max_speed_ms,
-                    f.batt_used_mah, f.batt_min_v,
-                    coalesce(b.failsafes, 0), coalesce(b.errors, 0), coalesce(b.crashes, 0), f.dir,
-                    f.start_source
-             FROM flights f
-             LEFT JOIN vehicles v USING (vehicle_id)
-             LEFT JOIN flight_badges b USING (flight_id)
-             ORDER BY f.start_utc DESC NULLS LAST, f.title DESC, f.imported_at DESC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(FlightRow {
-                flight_id: r.get(0)?,
-                title: r.get(1)?,
-                vehicle: r.get(2)?,
-                start_utc: r.get(3)?,
-                duration_s: r.get(4)?,
-                armed_s: r.get(5)?,
-                distance_m: r.get(6)?,
-                max_alt_m: r.get(7)?,
-                max_speed_ms: r.get(8)?,
-                batt_used_mah: r.get(9)?,
-                batt_min_v: r.get(10)?,
-                failsafes: r.get(11)?,
-                errors: r.get(12)?,
-                crashes: r.get(13)?,
-                dir: r.get(14)?,
-                start_source: r.get(15)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        self.query_flights(&FlightFilter::default(), FlightSort::default())
     }
 
     /// Every telemetry file of every flight.

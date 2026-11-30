@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { useEffect, useState } from "react";
+import { api, errorText, type EventRow, type FlightDetail, type Overview } from "./api";
+import { bytes, clock, distance, duration, fixed, startText } from "./format";
+import { Badges, EditableText, OverviewPlot, Stars, TrackThumb } from "./widgets";
+
+const PLOTS = [
+  { signal: "alt_rel", title: "Height", unit: "m", digits: 1 },
+  { signal: "batt_v", title: "Battery", unit: "V", digits: 2 },
+  { signal: "throttle", title: "Throttle", unit: "", digits: 2 },
+  { signal: "speed", title: "Ground speed", unit: "m/s", digits: 1 },
+];
+
+const EVENT_ICON: Record<EventRow["kind"], string> = {
+  mode: "◆", arm: "▶", disarm: "■", failsafe: "▲", error: "●", crash: "✖", message: "·", marker: "⚑",
+};
+
+/** Side panel for one flight: what the user wrote, what the log says, how it went. */
+export default function FlightPanel(props: { flightId: string; onClose: () => void; onChanged: () => void }) {
+  const { flightId } = props;
+  const [flight, setFlight] = useState<FlightDetail | null>(null);
+  const [events, setEvents] = useState<EventRow[]>([]);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [allEvents, setAllEvents] = useState(false);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    setFlight(null);
+    setOverview(null);
+    setFailure(null);
+    setConfirmDelete(false);
+    Promise.all([api.flight(flightId), api.events(flightId), api.overview(flightId, PLOTS.map((p) => p.signal), 360)])
+      .then(([f, e, o]) => {
+        if (!current) return;
+        setFlight(f);
+        setEvents(e);
+        setOverview(o);
+      })
+      .catch((err) => current && setFailure(errorText(err)));
+    return () => {
+      current = false;
+    };
+  }, [flightId]);
+
+  const save = (patch: Parameters<typeof api.updateFlight>[1]) =>
+    api.updateFlight(flightId, patch).then((f) => {
+      setFlight(f);
+      props.onChanged();
+    }).catch((err) => setFailure(errorText(err)));
+
+  const remove = () =>
+    api.deleteFlight(flightId).then(() => {
+      props.onChanged();
+      props.onClose();
+    }).catch((err) => setFailure(errorText(err)));
+
+  if (failure && !flight) {
+    return (
+      <aside className="panel">
+        <button className="close" onClick={props.onClose} aria-label="Close">×</button>
+        <p className="error">{failure}</p>
+      </aside>
+    );
+  }
+  if (!flight) return <aside className="panel"><p className="muted">Loading…</p></aside>;
+
+  const start = startText(flight);
+  const shownEvents = allEvents ? events : events.filter((e) => e.kind !== "message" || e.severity >= 2);
+  const hidden = events.length - shownEvents.length;
+  const plots = PLOTS.filter((p) => overview?.signals[p.signal]?.some((v) => v != null));
+  const log = flight.files.find((f) => f.role === "log");
+
+  return (
+    <aside className="panel">
+      <button className="close" onClick={props.onClose} aria-label="Close">×</button>
+      <EditableText className="title" value={flight.title} placeholder="Title" onSave={(title) => save({ title })} />
+      <p className="muted">
+        {start.text}
+        {start.estimated && <span title="The log has no GPS time; this date comes from the folder name or was typed in."> (estimated)</span>}
+        {flight.vehicle && <> · {flight.vehicle}</>}
+      </p>
+      <div className="row">
+        <Stars value={flight.rating} onChange={(rating) => save({ rating })} />
+        <Badges f={flight} />
+      </div>
+      {failure && <p className="error">{failure}</p>}
+
+      <dl className="stats">
+        <div><dt>Log time</dt><dd>{duration(flight.duration_s)}</dd></div>
+        <div><dt>Armed</dt><dd>{duration(flight.armed_s)}</dd></div>
+        <div><dt>Distance</dt><dd>{distance(flight.distance_m)}</dd></div>
+        <div><dt>Max height</dt><dd>{fixed(flight.max_alt_m, 1, "m")}</dd></div>
+        <div><dt>Max speed</dt><dd>{fixed(flight.max_speed_ms, 1, "m/s")}</dd></div>
+        <div><dt>Battery low</dt><dd>{fixed(flight.batt_min_v, 2, "V")}</dd></div>
+      </dl>
+
+      {flight.track_preview && (
+        <div className="track-large"><TrackThumb points={flight.track_preview} size={372} wide /></div>
+      )}
+
+      {overview && plots.length > 0 && (
+        <section>
+          {plots.map((p) => (
+            <OverviewPlot key={p.signal} title={p.title} unit={p.unit} digits={p.digits} t={overview.t_s}
+              values={overview.signals[p.signal]} events={events} cursor={cursor} onCursor={setCursor} />
+          ))}
+        </section>
+      )}
+
+      <section>
+        <h3>Notes</h3>
+        <EditableText value={flight.location} placeholder="Where was this?" onSave={(location) => save({ location })} />
+        <EditableText multiline value={flight.notes} placeholder="What happened, what you changed, what to try next"
+          onSave={(notes) => save({ notes })} />
+      </section>
+
+      <section>
+        <h3>Events</h3>
+        <ul className="events">
+          {shownEvents.map((e) => (
+            <li key={e.event_id} className={`sev${e.severity} ${e.kind}`}>
+              <span className="when">{clock(e.t_s)}</span>
+              <span className="icon" aria-hidden>{EVENT_ICON[e.kind]}</span>
+              <span>{e.text ?? e.kind}</span>
+            </li>
+          ))}
+        </ul>
+        {(hidden > 0 || allEvents) && (
+          <button className="link" onClick={() => setAllEvents(!allEvents)}>
+            {allEvents ? "Hide log messages" : `Show ${hidden} log messages`}
+          </button>
+        )}
+      </section>
+
+      <section>
+        <h3>Log</h3>
+        <dl className="facts">
+          <dt>Firmware</dt><dd>{flight.firmware ?? "–"}</dd>
+          <dt>File</dt><dd>{log?.name ?? "–"} ({bytes(log?.bytes)}{log?.linked ? ", not copied" : ""})</dd>
+          <dt>Imported from</dt><dd className="path">{log?.orig_path ?? "–"}</dd>
+          <dt>Telemetry</dt><dd>{flight.series.length} message types, {(flight.messages ?? 0).toLocaleString()} messages</dd>
+          <dt>Flight id</dt><dd className="path">{flight.flight_id}</dd>
+        </dl>
+      </section>
+
+      <section className="danger">
+        {confirmDelete ? (
+          <>
+            <p>Remove this flight from the library? Its telemetry and the library's copy of the log are deleted.
+              {log?.orig_path && " The file you imported from stays where it is."}</p>
+            <button className="critical" onClick={remove}>Remove flight</button>{" "}
+            <button onClick={() => setConfirmDelete(false)}>Keep it</button>
+          </>
+        ) : (
+          <button className="link" onClick={() => setConfirmDelete(true)}>Remove from library…</button>
+        )}
+      </section>
+    </aside>
+  );
+}

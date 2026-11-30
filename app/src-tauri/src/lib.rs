@@ -1,58 +1,426 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tauri shell: exposes typed commands over the core crates. See docs/LLD.md section 8.
+//! Tauri shell: typed commands over the core crates. See docs/LLD.md section 8.
+//!
+//! The shell holds no logic of its own. Each command locks the open library, calls into
+//! `zf-store` and returns the result as JSON. Imports run as background jobs that report
+//! progress through events.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use zf_ingest::CancelToken;
+use zf_store::query::{EventRow, collect_logs};
+use zf_store::{
+    FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions, Library,
+    LibraryInfo, Overview, VehicleRow,
+};
+
+/// An error as the frontend sees it: a stable code and a sentence for the user.
+#[derive(Debug, Serialize)]
+struct ApiError {
+    code: String,
+    message: String,
+}
+
+impl ApiError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        ApiError {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<zf_store::StoreError> for ApiError {
+    fn from(err: zf_store::StoreError) -> Self {
+        ApiError::new(err.code(), err.to_string())
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(err: std::io::Error) -> Self {
+        ApiError::new("io", err.to_string())
+    }
+}
+
+type Api<T> = Result<T, ApiError>;
+
+#[derive(Default)]
+struct AppState {
+    library: Mutex<Option<Library>>,
+    jobs: Mutex<HashMap<u64, CancelToken>>,
+    next_job: AtomicU64,
+}
+
+impl AppState {
+    /// Runs `f` on the open library.
+    fn with_library<T>(&self, f: impl FnOnce(&mut Library) -> Api<T>) -> Api<T> {
+        let mut guard = self
+            .library
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.as_mut() {
+            Some(library) => f(library),
+            None => Err(ApiError::new("library.closed", "No library is open.")),
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Settings {
+    library_path: Option<String>,
+}
+
+fn settings_file(app: &AppHandle) -> Api<PathBuf> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|err| ApiError::new("settings", err.to_string()))?;
+    Ok(dir.join("settings.json"))
+}
+
+fn load_settings(app: &AppHandle) -> Settings {
+    settings_file(app)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(app: &AppHandle, settings: &Settings) -> Api<()> {
+    let path = settings_file(app)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(settings).expect("settings serialise");
+    std::fs::write(path, text + "\n")?;
+    Ok(())
+}
 
 #[derive(Serialize)]
 struct AppInfo {
     name: &'static str,
     version: &'static str,
     license: &'static str,
-}
-
-#[derive(Serialize)]
-struct ProbeResult {
-    path: String,
-    /// `ardupilot`, `px4`, or `None` when the format is not recognised.
-    autopilot: Option<&'static str>,
-    error: Option<String>,
+    /// The library used last time, if any.
+    library_path: Option<String>,
+    /// Where a new library would go when the user has no other wish.
+    default_library_path: Option<String>,
 }
 
 #[tauri::command]
-fn app_info() -> AppInfo {
+fn app_info(app: AppHandle) -> AppInfo {
+    let default = app
+        .path()
+        .home_dir()
+        .ok()
+        .map(|home| home.join("ZipFlight"));
     AppInfo {
         name: "ZipFlight",
         version: env!("CARGO_PKG_VERSION"),
         license: env!("CARGO_PKG_LICENSE"),
+        library_path: load_settings(&app).library_path,
+        default_library_path: default.map(|p| p.to_string_lossy().into_owned()),
     }
 }
 
+/// Opens the library at `path`, creating it when the folder is new, and remembers the choice.
+#[tauri::command(async)]
+fn library_open(app: AppHandle, state: State<AppState>, path: String) -> Api<LibraryInfo> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(ApiError::new(
+            "library.path",
+            "Choose a folder for the library.",
+        ));
+    }
+    let library = Library::open(Path::new(path))?;
+    let info = library.info()?;
+    *state.library.lock().unwrap_or_else(|p| p.into_inner()) = Some(library);
+    save_settings(
+        &app,
+        &Settings {
+            library_path: Some(info.root.clone()),
+        },
+    )?;
+    Ok(info)
+}
+
+/// The open library, or `None`. Opens the one from last time on the first call.
+#[tauri::command(async)]
+fn library_info(app: AppHandle, state: State<AppState>) -> Api<Option<LibraryInfo>> {
+    let mut guard = state.library.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none()
+        && let Some(path) = load_settings(&app).library_path
+        && Path::new(&path).join("catalog.duckdb").exists()
+    {
+        *guard = Some(Library::open(Path::new(&path))?);
+    }
+    match guard.as_ref() {
+        Some(library) => Ok(Some(library.info()?)),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command(async)]
+fn flights_list(
+    state: State<AppState>,
+    filter: Option<FlightFilter>,
+    sort: Option<FlightSort>,
+) -> Api<Vec<FlightRow>> {
+    state.with_library(|lib| {
+        Ok(lib
+            .catalog()
+            .query_flights(&filter.unwrap_or_default(), sort.unwrap_or_default())?)
+    })
+}
+
+#[tauri::command(async)]
+fn vehicles_list(state: State<AppState>) -> Api<Vec<VehicleRow>> {
+    state.with_library(|lib| Ok(lib.catalog().vehicles()?))
+}
+
+fn detail(lib: &Library, flight_id: &str) -> Api<FlightDetail> {
+    lib.catalog()
+        .flight_detail(flight_id)?
+        .ok_or_else(|| ApiError::new("flight.missing", "This flight is no longer in the library."))
+}
+
+#[tauri::command(async)]
+fn flight_get(state: State<AppState>, flight_id: String) -> Api<FlightDetail> {
+    state.with_library(|lib| detail(lib, &flight_id))
+}
+
+#[tauri::command(async)]
+fn events_list(
+    state: State<AppState>,
+    flight_id: String,
+    min_severity: Option<i8>,
+) -> Api<Vec<EventRow>> {
+    state.with_library(|lib| {
+        Ok(lib
+            .catalog()
+            .events(&flight_id, min_severity.unwrap_or(0))?)
+    })
+}
+
+#[tauri::command(async)]
+fn flight_update(
+    state: State<AppState>,
+    flight_id: String,
+    patch: FlightPatch,
+) -> Api<FlightDetail> {
+    state.with_library(|lib| {
+        lib.catalog().update_flight(&flight_id, &patch)?;
+        detail(lib, &flight_id)
+    })
+}
+
+/// Removes a flight and its folder in the library. Originals outside the library stay.
+#[tauri::command(async)]
+fn flight_delete(app: AppHandle, state: State<AppState>, flight_id: String) -> Api<()> {
+    state.with_library(|lib| Ok(lib.remove_flight(&flight_id).map(|_| ())?))?;
+    let _ = app.emit("library://changed", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn flight_overview(
+    state: State<AppState>,
+    flight_id: String,
+    signals: Vec<String>,
+    buckets: Option<u32>,
+) -> Api<Overview> {
+    state.with_library(|lib| Ok(lib.overview(&flight_id, &signals, buckets.unwrap_or(400))?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ImportRequest {
+    /// Leave the originals where they are instead of copying them into the library.
+    link: bool,
+    /// Date for logs without GPS time, `YYYY-MM-DD` with an optional `HH:MM`.
+    date: Option<String>,
+    /// Import again what is already in the library.
+    reimport: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct JobProgress {
+    job_id: u64,
+    done: usize,
+    total: usize,
+    /// File being worked on.
+    current: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct JobFailure {
+    path: String,
+    code: String,
+    message: String,
+}
+
+#[derive(Clone, Serialize)]
+struct JobDone {
+    job_id: u64,
+    imported: usize,
+    already_there: usize,
+    /// Flights that had no date and got one from this import.
+    dated: usize,
+    /// Imported flights that still have no date.
+    undated: usize,
+    failed: Vec<JobFailure>,
+    cancelled: bool,
+    flight_ids: Vec<String>,
+}
+
+/// Starts importing `paths` (files, or folders searched for logs) in the background and
+/// returns the job's id. Progress arrives as `job://progress`, the result as `job://done`.
 #[tauri::command]
-fn probe_files(paths: Vec<String>) -> Vec<ProbeResult> {
-    paths
-        .into_iter()
-        .map(|path| match zf_ingest::probe(Path::new(&path)) {
-            Ok(kind) => ProbeResult {
-                path,
-                autopilot: kind.map(|k| k.autopilot()),
-                error: None,
+fn import_paths(
+    app: AppHandle,
+    state: State<AppState>,
+    paths: Vec<String>,
+    options: Option<ImportRequest>,
+) -> Api<u64> {
+    let request = options.unwrap_or_default();
+    let date_unix_us = match request
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        Some(text) => Some(zf_store::parse_user_date(text).ok_or_else(|| {
+            ApiError::new(
+                "import.date",
+                format!("'{text}' is not a date like 2026-11-29."),
+            )
+        })?),
+        None => None,
+    };
+    state.with_library(|_| Ok(()))?;
+    let options = ImportOptions {
+        link: request.link,
+        date_unix_us,
+        replace: request.reimport,
+    };
+    let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancelToken::new();
+    state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_id, cancel.clone());
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let files = collect_logs(&paths);
+        let mut done = JobDone {
+            job_id,
+            imported: 0,
+            already_there: 0,
+            dated: 0,
+            undated: 0,
+            failed: Vec::new(),
+            cancelled: false,
+            flight_ids: Vec::new(),
+        };
+        for (i, file) in files.iter().enumerate() {
+            if cancel.is_cancelled() {
+                done.cancelled = true;
+                break;
+            }
+            let name = file.to_string_lossy().into_owned();
+            let progress = JobProgress {
+                job_id,
+                done: i,
+                total: files.len(),
+                current: Some(name.clone()),
+            };
+            let _ = app.emit("job://progress", progress);
+            // The library is locked per file, so the list stays usable during a long import.
+            let result = state.with_library(|lib| Ok(lib.import_log(file, &options, &cancel)?));
+            match result {
+                Ok(outcome) => {
+                    if outcome.already_imported {
+                        done.already_there += 1;
+                        done.dated += usize::from(outcome.date_updated);
+                    } else {
+                        done.imported += 1;
+                        done.undated += usize::from(outcome.start_source.is_none());
+                    }
+                    done.flight_ids.push(outcome.flight_id);
+                }
+                Err(err) if err.code == "job.cancelled" => {
+                    done.cancelled = true;
+                    break;
+                }
+                Err(err) => {
+                    done.failed.push(JobFailure {
+                        path: name,
+                        code: err.code,
+                        message: err.message,
+                    });
+                }
+            }
+        }
+        state
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&job_id);
+        let total = files.len();
+        let _ = app.emit(
+            "job://progress",
+            JobProgress {
+                job_id,
+                done: total,
+                total,
+                current: None,
             },
-            Err(err) => ProbeResult {
-                path,
-                autopilot: None,
-                error: Some(err.to_string()),
-            },
-        })
-        .collect()
+        );
+        let _ = app.emit("library://changed", ());
+        let _ = app.emit("job://done", done);
+    });
+    Ok(job_id)
+}
+
+#[tauri::command]
+fn job_cancel(state: State<AppState>, job_id: u64) {
+    if let Some(cancel) = state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&job_id)
+    {
+        cancel.cancel();
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_info, probe_files])
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            library_open,
+            library_info,
+            flights_list,
+            vehicles_list,
+            flight_get,
+            events_list,
+            flight_update,
+            flight_delete,
+            flight_overview,
+            import_paths,
+            job_cancel,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running ZipFlight");
 }

@@ -113,16 +113,17 @@ Each spike ends with a short written decision in `docs/decisions/`.
 | Decision | Outcome | Date |
 |---|---|---|
 | Product name | ZipFlight | 2026-11-29 |
+| Repository name | `zipflight`; `ap2mcap` stays as the name of the converter in `tools/` | 2026-11-30 |
+| Domains | `zipflight.eu` and `zipflight.org` registered | 2026-11-30 |
 | App licence | AGPL-3.0-or-later, free desktop app; paid features only in the cloud | 2026-11-29 |
 | ffmpeg | GPL build with x264 and x265, shipped as a sidecar | 2026-11-29 |
 
-Still to check for the name: trademark and domain availability.
+Still to check for the name: trademark availability.
 
 ## Decisions to make before M1
 
 | Decision | Options | Needed by |
 |---|---|---|
-| Repository name | Keep `ap2mcap`, or rename to `zipflight` | M0 |
 | Copy or link originals by default | Copy (safe) or link (saves disk) | M1 |
 | Library on NFS | Support, warn, or block | M1 |
 | First non-Linux platform | Windows or macOS | M7 |

@@ -6,7 +6,7 @@ Read [HLD.md](HLD.md) first. Names such as `zf-store` refer to components define
 ## 1. Repository layout
 
 ```
-ap2mcap/
+zipflight/
   Cargo.toml                 # workspace
   crates/
     zf-model/                # types, canonical signals, errors
@@ -21,6 +21,7 @@ ap2mcap/
     src/                     # React app: routes/, components/, state/, ipc/
   tools/
     ap2mcap.py               # existing converter, kept as reference and test oracle
+    README.md                # converter usage
   tests/
     data/                    # small sample logs and videos
     make_synthetic.py        # existing generator

@@ -318,7 +318,7 @@ Mapping tables live in `zf-ingest/mapping/*.toml` so new firmware versions need 
 
 ```rust
 pub trait LogSource {
-    fn probe(path: &Path) -> Option<LogKind> where Self: Sized;
+    fn kind(&self) -> LogKind;
     fn read(&mut self, sink: &mut dyn MessageSink, cancel: &CancelToken) -> Result<LogSummary>;
 }
 
@@ -326,16 +326,27 @@ pub trait MessageSink {
     fn schema(&mut self, msg: &MsgSchema) -> Result<()>;          // name, fields, types, units
     fn message(&mut self, msg_id: u16, t_us: i64, inst: Option<u8>, values: &[Value]) -> Result<()>;
     fn param(&mut self, name: &str, value: f64) -> Result<()>;
-    fn text(&mut self, t_us: i64, severity: u8, text: &str) -> Result<()>;
+    fn event(&mut self, event: &Event) -> Result<()>;            // modes, arming, failsafes, text
 }
 ```
 
-- **ArduPilot `.bin`.** Self-describing: `FMT` records define each message; `FMTU`, `UNIT`, `MULT`
-  give units and scale. The parser memory-maps the file, scans for the `0xA3 0x95` header, and
-  resynchronises on corrupt bytes. Scaled types (`c`, `C`, `e`, `E`, `L`) are converted to real units.
-  This is our own parser (decision 0003): existing crates accept garbage after corrupt bytes and
-  allocate per message. A message is accepted only when another header follows it.
-  `ardupilot-binlog` and pymavlink serve as test oracles.
+- **ArduPilot `.bin`** (implemented in `zf-ingest/src/ardupilot`, decision 0003). Self-describing:
+  `FMT` records define each message; `FMTU`, `UNIT` and `MULT` give units and mark the instance
+  column.
+  - Two passes over the file. Real logs write the unit records well after the first data
+    messages, so a first pass over the framing collects them and the second pass hands
+    complete schemas to the sink.
+  - A message is accepted only when another header, the end of the file or flash padding
+    follows it. Anything else is skipped one byte at a time.
+  - Values match pymavlink: scaled types (`c`, `C`, `e`, `E`, `L`) are converted, everything
+    else is as logged. Unit text carries the SI prefix (`µs`).
+  - Timestamps are `TimeUS` as logged (microseconds since boot). Messages without a time
+    column take the time of the previous message.
+  - The vehicle type is read from the firmware banner before parsing, because the first `MODE`
+    record precedes the banner message.
+  - Limit: the format has no checksum. Damage inside one message that leaves the framing intact
+    cannot be detected, by this parser or any other.
+  - The whole file is read into memory. Acceptable for logs of a few hundred MB.
 - **PX4 `.ulg`.** Definitions section (formats, parameters, subscriptions) then data messages.
   Nested types are flattened to `a.b` and arrays to `name[i]`. Built on the `px4-ulog` crate
   (decision 0003).

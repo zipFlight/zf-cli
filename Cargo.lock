@@ -4571,6 +4571,8 @@ name = "zf-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "serde",
+ "serde_json",
  "zf-ingest",
  "zf-model",
 ]
@@ -4579,6 +4581,7 @@ dependencies = [
 name = "zf-ingest"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "zf-model",
 ]
 

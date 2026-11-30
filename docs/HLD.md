@@ -111,7 +111,7 @@ Three stores, each used for what it is good at.
 MCAP is an **export format**, not the primary store. The existing `ap2mcap.py` behaviour becomes
 "Export flight as MCAP" for Foxglove users.
 
-Time model: every sample carries `t_us`, microseconds since the log's first message. UTC is derived
+Time model: every sample carries `t_us`, the autopilot's own clock in microseconds since boot, as logged. UTC is derived
 from GPS time when available and stored per flight as an offset. A video is placed on the flight
 timeline by `offset_us` and an optional drift factor.
 

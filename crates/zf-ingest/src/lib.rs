@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Log parsers behind one streaming interface. See docs/LLD.md section 5.
 //!
-//! This milestone (M0) provides the interface and format detection only.
-//! The ArduPilot and PX4 parsers arrive in M1.
+//! Implemented so far: format detection and the ArduPilot DataFlash parser.
+//! The PX4 parser follows in M1.
 
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub mod ardupilot;
+pub mod inspect;
 
 pub use zf_model as model;
 use zf_model::{Event, LogKind, MsgSchema, Result, TimeUs, Value};
@@ -39,12 +42,20 @@ impl CancelToken {
 }
 
 /// Totals a parser reports when it reaches the end of a log.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct LogSummary {
     pub messages: u64,
-    pub duration_us: TimeUs,
-    /// Bytes skipped while resynchronising after corrupt data.
+    /// Log time of the first and last timestamped message.
+    pub first_t_us: TimeUs,
+    pub last_t_us: TimeUs,
+    /// Bytes that did not belong to any valid message (corruption, padding at the end).
     pub skipped_bytes: u64,
+}
+
+impl LogSummary {
+    pub fn duration_us(&self) -> TimeUs {
+        self.last_t_us - self.first_t_us
+    }
 }
 
 /// Receives the content of a log as the parser streams through it.

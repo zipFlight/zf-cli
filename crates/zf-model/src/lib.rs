@@ -6,7 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Microseconds since the first message of a log. Every telemetry sample carries one.
+/// Log time in microseconds, as recorded by the autopilot (time since boot).
+/// Every telemetry sample carries one.
 pub type TimeUs = i64;
 
 /// Supported flight-log formats.
@@ -45,6 +46,8 @@ pub enum FieldType {
     F64,
     Bool,
     Str,
+    /// Fixed block of 32 signed 16-bit samples (ArduPilot batch sampler).
+    I16Array,
 }
 
 /// One field (column) of a message type.
@@ -76,6 +79,28 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     Str(String),
+    I16Array(Vec<i16>),
+}
+
+impl Value {
+    /// Numeric view of the value; `None` for strings and arrays.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Int(v) => Some(*v as f64),
+            Value::UInt(v) => Some(*v as f64),
+            Value::Float(v) => Some(*v),
+            Value::Bool(v) => Some(f64::from(u8::from(*v))),
+            Value::Str(_) | Value::I16Array(_) => None,
+        }
+    }
+
+    /// Text view of the value; `None` for anything but strings.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str(s) => Some(s),
+            _ => None,
+        }
+    }
 }
 
 /// Category of a point-in-time event. See docs/LLD.md section 3.2.

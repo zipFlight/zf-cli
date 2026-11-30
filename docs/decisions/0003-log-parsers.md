@@ -70,3 +70,32 @@ whether a log ended cleanly, was truncated or had a malformed record.
   would not".
 - Find a real log with `FMTU`, `UNIT` and `MULT` records for unit handling.
 - Collect real crash and power-loss logs; synthetic corruption is not representative.
+
+## Update 2026-11-30: ArduPilot parser built
+
+The parser is in `crates/zf-ingest/src/ardupilot` with 17 unit tests. `tools/check_parser.py`
+compares it with pymavlink field by field.
+
+| Log | Messages | Types / fields | Result | Parse time (zf / pymavlink) |
+|---|---|---|---|---|
+| BFQ `00000078.BIN` (1 MB) | 24,903 | 70 / 615 | identical | 0.01 s / 0.3 s |
+| BFQ `00000067.BIN` (20 MB) | 505,563 | 70 / 613 | identical | 0.14 s / 5.2 s |
+| BFQ `00000079.BIN` (33 MB) | 868,098 | 60 / 514 | identical | 0.20 s / 13.2 s |
+| BFQ `00000082.BIN` (30 MB) | 794,763 | 60 / 514 | identical | 0.24 s / 12.0 s |
+| pymavlink `test.BIN` (ArduPlane 3.8) | 1,731 | 47 / 421 | identical | under 0.01 s |
+
+"Identical" covers row counts, column names, units, instance columns, the sum of every numeric
+field, and all 1,268 parameters. The BFQ logs are ArduCopter 4.7.0 on a MatekH743.
+
+Corrections to the notes above, learned from the real logs:
+
+- Real logs write `FMTU`, `UNIT` and `MULT` after the first data messages. The first version of
+  the parser emitted schemas too early and lost units and instance numbers for most message
+  types. It now makes a first pass to collect them.
+- Multipliers are stored after a round trip through single precision (1e-6 reads back as
+  0.00000099999999747), so prefixes are matched with a tolerance.
+- The claim "no garbage values" holds for damage that breaks the framing. Damage inside a single
+  message cannot be detected, because the format has no checksum.
+- The first arming is not logged as an event when logging starts at arming: the log begins
+  already armed. Armed-time statistics must treat the log start as armed in that case.
+- Unit handling is now verified on logs that contain the unit records.

@@ -16,9 +16,9 @@ no importer, library or replay yet. See [docs/MVP_PLAN.md](docs/MVP_PLAN.md).
 | Path | Content |
 |---|---|
 | `crates/zf-model` | Shared types: time model, log schemas, events, errors |
-| `crates/zf-ingest` | Log parser interface and format detection (parsers arrive in M1) |
+| `crates/zf-ingest` | Log parser interface, format detection and the ArduPilot DataFlash parser |
 | `crates/zf-store`, `zf-sync`, `zf-media`, `zf-render` | Placeholders for later milestones |
-| `crates/zf-cli` | `zf` command-line tool (`zf probe <file>`) |
+| `crates/zf-cli` | `zf` command-line tool (`zf probe`, `zf inspect`) |
 | `app/` | Desktop app: Tauri 2 shell in `app/src-tauri`, React frontend in `app/src` |
 | `spikes/` | M0 experiments, a separate Cargo workspace |
 | `tools/` | [ap2mcap.py](tools/README.md), the ArduPilot-to-MCAP converter |
@@ -30,7 +30,7 @@ Core crates and CLI (Rust 1.92 or newer):
 
 ```bash
 cargo test
-cargo run -p zf-cli -- probe path/to/00000042.BIN
+cargo run --release -p zf-cli -- inspect path/to/00000042.BIN
 ```
 
 Desktop app (also needs Node 22 and the

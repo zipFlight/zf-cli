@@ -33,6 +33,17 @@ guesses, not commitments. Total: about 14 weeks.
 | Spike 4: DuckDB over Parquet | Done: [decision 0004](decisions/0004-duckdb-parquet.md) |
 | Spike 5: overlay throughput | Done: [decision 0005](decisions/0005-overlay-rendering.md) |
 
+## M1 status (2026-11-30)
+
+| Item | Status |
+|---|---|
+| ArduPilot parser with scaling, units, instances, validated resync | Done; identical to pymavlink on four BFQ logs and the pymavlink sample |
+| Event extraction for ArduPilot (modes, arming, failsafes, errors, crash, text) | Done for Copter, Plane and Rover mode tables; built into the code, not yet TOML tables |
+| `zf inspect <log> [--json]` and `tools/check_parser.py` | Done |
+| PX4 parser | Open |
+| Parquet sink, min/max levels, summary sink, canonical signals | Open |
+| Library layout, DuckDB schema, `zf import / list / verify` | Open |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.

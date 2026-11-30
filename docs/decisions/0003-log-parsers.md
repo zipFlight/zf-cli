@@ -99,3 +99,14 @@ Corrections to the notes above, learned from the real logs:
 - The first arming is not logged as an event when logging starts at arming: the log begins
   already armed. Armed-time statistics must treat the log start as armed in that case.
 - Unit handling is now verified on logs that contain the unit records.
+
+## Update 2026-11-30: PX4 reader built
+
+`zf-ingest/src/px4.rs` uses `px4-ulog` 0.6.1 through its `LogParser` callbacks, fed from memory
+rather than through the crate's file helper, so that cancellation can be checked between
+chunks. `tools/check_px4.py` compares the result with pyulog: identical rows, rows per instance,
+sums of all numeric fields and parameters on the six pyulog sample logs and four from the
+`yule_log` test data, covering PX4 v1.6 to v1.15, appended data and tagged log lines.
+
+Still open: a real PX4 flight of our own, and logs with a damaged middle (the crate stops at the
+first unreadable record; ULog sync markers would allow carrying on after it).

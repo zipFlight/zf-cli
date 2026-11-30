@@ -40,7 +40,8 @@ guesses, not commitments. Total: about 14 weeks.
 | ArduPilot parser with scaling, units, instances, validated resync | Done; identical to pymavlink on four BFQ logs and the pymavlink sample |
 | Event extraction for ArduPilot (modes, arming, failsafes, errors, crash, text) | Done for Copter, Plane and Rover mode tables; built into the code, not yet TOML tables |
 | `zf inspect <log> [--json]` and `tools/check_parser.py` | Done |
-| PX4 parser | Open |
+| PX4 reader on the `px4-ulog` crate | Done; identical to pyulog (rows, instances, sums of every numeric field, parameters) on 10 sample logs from PX4 v1.6 to v1.15, checked with `tools/check_px4.py` |
+| PX4 events (mode, arming, failsafe from `vehicle_status`; log lines), vehicle facts, canonical signals | Done; not yet seen on a real PX4 flight of our own |
 | Parquet sink, min/max levels, summary sink | Done; one parse feeds both sinks |
 | Library layout, DuckDB schema v1, staged import, `zf import / list / verify` | Done; four BFQ logs (88 MB) import in 1 to 2 s each, telemetry takes about 70% of the log's size |
 | Canonical `signals.parquet` (10 Hz merged signals) | Done for ArduPilot; about 0.8 MB for a 30-minute flight |

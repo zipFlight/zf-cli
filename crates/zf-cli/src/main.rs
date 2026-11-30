@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use zf_ingest::ardupilot::ArduPilotLog;
 use zf_ingest::inspect::Inspection;
-use zf_ingest::{CancelToken, LogSource, LogSummary};
-use zf_model::{EventKind, LogKind};
+use zf_ingest::{CancelToken, LogSummary};
+use zf_model::EventKind;
 use zf_store::{ImportOptions, Library};
 
 #[derive(Parser)]
@@ -217,7 +216,9 @@ fn list(library: &Path, json: bool) -> zf_store::Result<bool> {
             "{:<16}  {:<19}  {:<12} {:>7.1} {:>7} {:>8} {:>6} {:>6} {:>6}  {:<8} {}",
             f.flight_id,
             start_text(f),
-            f.vehicle.as_deref().unwrap_or("-"),
+            f.vehicle
+                .as_deref()
+                .map_or("-".to_string(), |v| v.chars().take(12).collect()),
             f.duration_s / 60.0,
             num(f.armed_s.map(|s| s / 60.0), 1),
             num(f.distance_m, 0),
@@ -307,13 +308,8 @@ struct InspectReport<'a> {
 fn inspect(path: &Path, json: bool) -> zf_model::Result<()> {
     let kind = zf_ingest::probe(path)?
         .ok_or_else(|| zf_model::Error::UnsupportedFormat("unrecognised file".into()))?;
-    if kind != LogKind::ArduPilotBin {
-        return Err(zf_model::Error::UnsupportedFormat(
-            "PX4 logs are not supported yet".into(),
-        ));
-    }
     let started = std::time::Instant::now();
-    let mut log = ArduPilotLog::open(path)?;
+    let mut log = zf_ingest::open_bytes(std::fs::read(path)?)?;
     let mut inspection = Inspection::default();
     let summary = log.read(&mut inspection, &CancelToken::new())?;
     let parse_seconds = started.elapsed().as_secs_f64();
@@ -351,7 +347,20 @@ fn inspect(path: &Path, json: bool) -> zf_model::Result<()> {
     );
     println!("  {} bytes outside valid messages", summary.skipped_bytes);
 
-    println!("\n  {:<6} {:>9} {:>8}  instances", "type", "rows", "Hz");
+    for (key, value) in &inspection.info {
+        println!("  {key}: {value}");
+    }
+    let width = inspection
+        .types
+        .keys()
+        .map(String::len)
+        .max()
+        .unwrap_or(4)
+        .clamp(6, 32);
+    println!(
+        "\n  {:<width$} {:>9} {:>8}  instances",
+        "type", "rows", "Hz"
+    );
     let mut types: Vec<_> = inspection.types.iter().collect();
     types.sort_by_key(|t| std::cmp::Reverse(t.1.rows));
     for (name, t) in types.iter().take(20) {
@@ -360,7 +369,7 @@ fn inspect(path: &Path, json: bool) -> zf_model::Result<()> {
         let rate = if span > 0.0 { per_instance / span } else { 0.0 };
         let instances: Vec<String> = t.instances.keys().map(u8::to_string).collect();
         println!(
-            "  {name:<6} {:>9} {rate:>8.1}  {}",
+            "  {name:<width$} {:>9} {rate:>8.1}  {}",
             t.rows,
             instances.join(",")
         );

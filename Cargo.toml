@@ -31,6 +31,7 @@ duckdb = { version = "1", features = ["bundled", "parquet"] }
 arrow = { version = "60", default-features = false }
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 blake3 = "1"
+px4-ulog = "0.6.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

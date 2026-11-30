@@ -344,7 +344,14 @@ impl Catalog {
     fn upsert_vehicle(&self, s: &FlightStats) -> Result<String> {
         let vehicle_id = match &s.board_uid {
             Some(uid) => format!("v{}", &blake3::hash(uid.as_bytes()).to_hex()[..12]),
-            None => "v_unknown".to_string(),
+            // No board id in the log: flights from the same kind of board share a vehicle.
+            None => match &s.board {
+                Some(board) => format!(
+                    "v{}",
+                    &blake3::hash(format!("board:{board}").as_bytes()).to_hex()[..12]
+                ),
+                None => "v_unknown".to_string(),
+            },
         };
         let exists: i64 = self.conn.query_row(
             "SELECT count(*) FROM vehicles WHERE vehicle_id = ?",
@@ -484,6 +491,10 @@ impl Catalog {
 /// learned hover throttle). They change on every flight, so they are left out of a config;
 /// otherwise no two flights would ever share one. The per-flight `params.param` keeps them.
 pub fn is_learned_param(name: &str) -> bool {
+    // PX4: flight counters.
+    if name == "COM_FLIGHT_UUID" || name.starts_with("LND_FLIGHT_T_") {
+        return true;
+    }
     name.starts_with("STAT_")
         || name.ends_with("_GND_PRESS")
         || name.ends_with("_CALTEMP")

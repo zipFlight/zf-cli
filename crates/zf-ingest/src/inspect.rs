@@ -38,6 +38,8 @@ pub struct Inspection {
     pub types: BTreeMap<String, TypeStats>,
     pub params: BTreeMap<String, f64>,
     pub events: Vec<Event>,
+    /// Vehicle facts the log states outright (firmware, board, ...).
+    pub info: BTreeMap<String, String>,
     #[serde(skip)]
     names: BTreeMap<u16, String>,
 }
@@ -98,6 +100,11 @@ impl MessageSink for Inspection {
 
     fn event(&mut self, event: &Event) -> Result<()> {
         self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn info(&mut self, key: &str, value: &str) -> Result<()> {
+        self.info.insert(key.to_string(), value.to_string());
         Ok(())
     }
 }

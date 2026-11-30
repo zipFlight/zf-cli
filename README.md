@@ -8,7 +8,7 @@ Websites: zipflight.org, zipflight.eu
 
 ## Status
 
-Milestone M1 (ingest and store). ArduPilot logs import into a library from the command line; the
+Milestone M1 (ingest and store). ArduPilot (`.bin`) and PX4 (`.ulg`) logs import into a library from the command line; the
 desktop app does not use the library yet, and there is no replay. See
 [docs/MVP_PLAN.md](docs/MVP_PLAN.md).
 
@@ -31,7 +31,7 @@ an older build get files that newer builds add.
 | Path | Content |
 |---|---|
 | `crates/zf-model` | Shared types: time model, log schemas, events, errors |
-| `crates/zf-ingest` | Log parser interface, format detection and the ArduPilot DataFlash parser |
+| `crates/zf-ingest` | Log parser interface, format detection, the ArduPilot DataFlash parser and the PX4 ULog reader |
 | `crates/zf-store` | The library: DuckDB catalog, Parquet telemetry, import, verify |
 | `crates/zf-sync`, `zf-media`, `zf-render` | Placeholders for later milestones |
 | `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`, `remove`) |

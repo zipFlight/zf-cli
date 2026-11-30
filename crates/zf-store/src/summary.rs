@@ -196,8 +196,18 @@ impl SummarySink {
     }
 
     fn on_gps(&mut self, cols: &Columns, t_us: TimeUs, values: &[Value]) {
-        let status = cols.get(values, "Status").unwrap_or(0.0);
-        let (Some(lat), Some(lon)) = (cols.get(values, "Lat"), cols.get(values, "Lng")) else {
+        // ArduPilot names first, then PX4's: degrees in newer firmware, 1e-7 degrees and
+        // millimetres before.
+        let get = |name: &str| cols.get(values, name);
+        let scaled = |name: &str, factor: f64| get(name).map(|v| v * factor);
+        let status = get("Status").or_else(|| get("fix_type")).unwrap_or(0.0);
+        let lat = get("Lat")
+            .or_else(|| get("latitude_deg"))
+            .or_else(|| scaled("lat", 1e-7));
+        let lon = get("Lng")
+            .or_else(|| get("longitude_deg"))
+            .or_else(|| scaled("lon", 1e-7));
+        let (Some(lat), Some(lon)) = (lat, lon) else {
             return;
         };
         if status < 3.0 || (lat == 0.0 && lon == 0.0) || !lat.is_finite() || !lon.is_finite() {
@@ -207,9 +217,18 @@ impl SummarySink {
             t_us,
             lat,
             lon,
-            alt_m: cols.get(values, "Alt").unwrap_or(0.0),
-            speed_ms: cols.get(values, "Spd").unwrap_or(0.0),
+            alt_m: get("Alt")
+                .or_else(|| get("altitude_msl_m"))
+                .or_else(|| scaled("alt", 1e-3))
+                .unwrap_or(0.0),
+            speed_ms: get("Spd").or_else(|| get("vel_m_s")).unwrap_or(0.0),
         };
+        if self.stats.utc_offset_us.is_none()
+            && let Some(utc_us) = get("time_utc_usec")
+            && utc_us > 0.0
+        {
+            self.stats.utc_offset_us = Some(utc_us as i64 - t_us);
+        }
         if self.stats.utc_offset_us.is_none()
             && let (Some(week), Some(ms)) = (cols.get(values, "GWk"), cols.get(values, "GMS"))
             && week > 0.0
@@ -223,14 +242,15 @@ impl SummarySink {
     }
 
     fn on_bat(&mut self, cols: &Columns, values: &[Value]) {
-        if let Some(volt) = cols.get(values, "Volt")
+        let get = |name: &str| cols.get(values, name);
+        if let Some(volt) = get("Volt").or_else(|| get("voltage_v"))
             && volt.is_finite()
             && volt > 0.0
         {
             let min = self.stats.batt_min_v.unwrap_or(f64::INFINITY);
             self.stats.batt_min_v = Some(min.min(volt));
         }
-        if let Some(mah) = cols.get(values, "CurrTot")
+        if let Some(mah) = get("CurrTot").or_else(|| get("discharged_mah"))
             && mah.is_finite()
         {
             self.batt_first_mah.get_or_insert(mah);
@@ -275,9 +295,9 @@ impl MessageSink for SummarySink {
     fn schema(&mut self, schema: &MsgSchema) -> zf_model::Result<()> {
         let entry = Some((schema.id, Columns::from_schema(schema)));
         match schema.name.as_str() {
-            "GPS" => self.gps = entry,
-            "BAT" => self.bat = entry,
-            "POS" => self.pos = entry,
+            "GPS" | "vehicle_gps_position" => self.gps = entry,
+            "BAT" | "battery_status" => self.bat = entry,
+            "POS" | "vehicle_local_position" => self.pos = entry,
             "BARO" => self.baro = entry,
             _ => {}
         }
@@ -308,7 +328,11 @@ impl MessageSink for SummarySink {
         } else if let Some((id, cols)) = &self.pos
             && *id == msg_id
         {
-            if let Some(alt) = cols.get(values, "RelHomeAlt").filter(|a| a.is_finite()) {
+            // PX4 gives the position relative to where the estimator started, z pointing down.
+            let alt = cols
+                .get(values, "RelHomeAlt")
+                .or_else(|| cols.get(values, "z").map(|z| -z));
+            if let Some(alt) = alt.filter(|a| a.is_finite()) {
                 self.pos_max = Some(self.pos_max.unwrap_or(f64::NEG_INFINITY).max(alt));
             }
         } else if let Some((id, cols)) = &self.baro
@@ -322,6 +346,19 @@ impl MessageSink for SummarySink {
 
     fn param(&mut self, name: &str, value: f64) -> zf_model::Result<()> {
         self.stats.params.insert(name.to_string(), value);
+        Ok(())
+    }
+
+    fn info(&mut self, key: &str, value: &str) -> zf_model::Result<()> {
+        let value = Some(value.to_string());
+        match key {
+            "firmware" => self.stats.firmware = value,
+            "board" => self.stats.board = value,
+            "board_uid" => self.stats.board_uid = value,
+            "vehicle_kind" => self.stats.vehicle_kind = value,
+            "frame" => self.stats.frame = value,
+            _ => {}
+        }
         Ok(())
     }
 

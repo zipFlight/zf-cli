@@ -355,9 +355,12 @@ Later phases add to the same table: rule-based health checks write events such a
 | `mode` | `MODE` | `vehicle_status.nav_state` |
 | `rc_roll, rc_pitch, rc_thr, rc_yaw` | `RCIN` | `input_rc` |
 
-The ArduPilot mapping is in code for now (`ardupilot_sources`). Moving the tables to
-`zf-ingest/mapping/*.toml`, so that new firmware versions need no code change, waits until the
-PX4 mapping shows what the two have in common.
+Both mappings are in code (`ardupilot_sources`, `px4_sources`). The PX4 one needs expressions,
+not only column names (quaternion to Euler angles, `-z`, old integer coordinates times 1e-7) and
+tries newer field names before older ones, so a plain TOML table of names would not carry it.
+The table above is the intent; these functions are the reference. For PX4, `throttle` is the
+thrust setpoint (or `actuator_controls_0.control[3]` in old logs), the `rc_*` signals are raw
+`input_rc` channels picked by `RC_MAP_*`, and `vibe_*` stay empty.
 
 ## 5. Ingest
 
@@ -392,16 +395,26 @@ pub trait MessageSink {
   - Limit: the format has no checksum. Damage inside one message that leaves the framing intact
     cannot be detected, by this parser or any other.
   - The whole file is read into memory. Acceptable for logs of a few hundred MB.
-- **PX4 `.ulg`.** Definitions section (formats, parameters, subscriptions) then data messages.
-  Nested types are flattened to `a.b` and arrays to `name[i]`. Built on the `px4-ulog` crate
-  (decision 0003).
+- **PX4 `.ulg`.** Built on the `px4-ulog` crate (decision 0003), which handles nested types,
+  appended crash data and cut-off logs; `zf-ingest/src/px4.rs` turns its callbacks into the
+  `MessageSink` stream.
+  - One message type per topic. Instances of a topic share it and are told apart by an added
+    first column `multi_id`, which is the type's `instance_field`.
+  - Nested types are flattened to `a.b` and arrays to `name[i]`; a `char` array becomes one text
+    column. `timestamp` is the message time and is not repeated as a column; padding is dropped.
+    A zero timestamp means "not set" and takes the time of the message before.
+  - ULog has no units.
+  - The log's first time is the logging start from the header, as in pyulog: topics are written
+    with the time of their last update, which can be long before that.
+  - Events: log lines become text events with their syslog level; flight mode, arming and
+    failsafe come from changes in `vehicle_status`. A data section that ends in an unreadable
+    record yields a `log.damaged` warning; what came before is kept.
+  - Firmware, board, board id, vehicle kind and frame reach the sink through
+    `MessageSink::info`, a method added for facts a log states outside its messages.
 - **Sinks.** `ParquetSink` buffers columns per message type and flushes row groups.
-  `SummarySink` computes flight statistics, events and the canonical signals in the same pass.
-  A `TeeSink` runs both.
-- **Flight splitting.** One log is one flight in the MVP. Logs with several arm cycles get arm and
-  disarm events, not separate flights.
-- **Vehicle matching.** Board UID from the log's banner message; otherwise frame class and type
-  parameters; otherwise the user picks.
+  `SummarySink` computes flight statistics and collects events in the same pass; a tee runs
+  both. The min/max levels and the canonical signals are written by DuckDB afterwards, from the
+  Parquet files.
 
 Import steps and their failure behaviour:
 

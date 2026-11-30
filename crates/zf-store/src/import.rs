@@ -15,8 +15,7 @@ use arrow::record_batch::RecordBatch;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
-use zf_ingest::ardupilot::ArduPilotLog;
-use zf_ingest::{CancelToken, LogSource, MessageSink};
+use zf_ingest::{CancelToken, MessageSink};
 use zf_model::{Event, FieldType, LogKind, MsgSchema, TimeUs, Value};
 
 use crate::catalog::{NewFlight, sql_ident, sql_string};
@@ -112,16 +111,10 @@ impl Library {
         }
         let kind = zf_ingest::probe_bytes(&data).ok_or_else(|| {
             zf_model::Error::UnsupportedFormat(format!(
-                "{} is not a known flight log",
+                "{} is neither an ArduPilot .bin nor a PX4 .ulg log",
                 path.display()
             ))
         })?;
-        if kind != LogKind::ArduPilotBin {
-            return Err(zf_model::Error::UnsupportedFormat(
-                "PX4 logs are not supported yet".into(),
-            )
-            .into());
-        }
 
         let flight_id = file_id[..16].to_string();
         let staging = self.root.join(STAGING_DIR).join(&flight_id);
@@ -174,7 +167,7 @@ impl Library {
         let mut summary = SummarySink::new();
         let log_summary = {
             let mut tee = Tee(&mut parquet, &mut summary);
-            ArduPilotLog::from_bytes(data).read(&mut tee, cancel)?
+            zf_ingest::open_bytes(data)?.read(&mut tee, cancel)?
         };
         let series = parquet.finish()?;
         let stats = summary.finish(&log_summary);
@@ -192,6 +185,7 @@ impl Library {
             &staging.join("canonical").join("signals.parquet"),
             &series,
             &stats,
+            kind,
         )?;
 
         let source_name = path
@@ -356,6 +350,10 @@ impl MessageSink for Tee<'_> {
     fn event(&mut self, event: &Event) -> zf_model::Result<()> {
         self.0.event(event)?;
         self.1.event(event)
+    }
+    fn info(&mut self, key: &str, value: &str) -> zf_model::Result<()> {
+        self.0.info(key, value)?;
+        self.1.info(key, value)
     }
 }
 

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Log parsers behind one streaming interface. See docs/LLD.md section 5.
 //!
-//! Implemented so far: format detection and the ArduPilot DataFlash parser.
-//! The PX4 parser follows in M1.
+//! Two formats: ArduPilot DataFlash (own parser) and PX4 ULog (on the `px4-ulog` crate).
 
 use std::fs::File;
 use std::io::Read;
@@ -12,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod ardupilot;
 pub mod inspect;
+pub mod px4;
 
 pub use zf_model as model;
 use zf_model::{Event, LogKind, MsgSchema, Result, TimeUs, Value};
@@ -74,6 +74,23 @@ pub trait MessageSink {
     fn param(&mut self, name: &str, value: f64) -> Result<()>;
     /// A point-in-time event extracted from the log.
     fn event(&mut self, event: &Event) -> Result<()>;
+    /// A fact about the vehicle that the log states outright rather than in a message:
+    /// `firmware`, `board`, `board_uid`, `vehicle_kind`, `frame`. May arrive at any time,
+    /// including after the last message. Sinks that do not need it ignore it.
+    fn info(&mut self, _key: &str, _value: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Opens a log held in memory with the parser for its format.
+pub fn open_bytes(data: Vec<u8>) -> Result<Box<dyn LogSource>> {
+    match probe_bytes(&data) {
+        Some(LogKind::ArduPilotBin) => Ok(Box::new(ardupilot::ArduPilotLog::from_bytes(data))),
+        Some(LogKind::Px4Ulog) => Ok(Box::new(px4::Px4Log::from_bytes(data))),
+        None => Err(zf_model::Error::UnsupportedFormat(
+            "neither an ArduPilot .bin nor a PX4 .ulg log".into(),
+        )),
+    }
 }
 
 /// A flight log that can be streamed into a [`MessageSink`].

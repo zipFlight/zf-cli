@@ -5,10 +5,20 @@
 //! inside a transaction, which gets in the way of replacing a flight's rows in one go.
 
 /// Version written by this build.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
+
+/// Every schema step, oldest first. A new library runs them all; an older one runs what it lacks.
+pub const MIGRATIONS: &[(i32, &str)] = &[(1, SCHEMA_V1), (2, SCHEMA_V2)];
+
+/// Version 2: where a flight's start time came from. Flights without GPS time can now carry a
+/// date taken from the file's path or given by the user.
+pub const SCHEMA_V2: &str = r#"
+ALTER TABLE flights ADD COLUMN start_source VARCHAR;   -- gps | user | path
+UPDATE flights SET start_source = 'gps' WHERE start_utc IS NOT NULL;
+"#;
 
 pub const SCHEMA_V1: &str = r#"
-CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TIMESTAMP NOT NULL);
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TIMESTAMP NOT NULL);
 
 CREATE TABLE vehicles (
   vehicle_id   VARCHAR PRIMARY KEY,

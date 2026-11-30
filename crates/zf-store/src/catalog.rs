@@ -7,9 +7,10 @@ use duckdb::{Connection, params};
 use serde::Serialize;
 use zf_model::{Event, EventKind, FieldType, Severity};
 
+use crate::dates::StartSource;
 use crate::error::{Result, StoreError};
 use crate::parquet_sink::SeriesInfo;
-use crate::schema::{SCHEMA_V1, SCHEMA_VERSION};
+use crate::schema::{MIGRATIONS, SCHEMA_VERSION};
 use crate::summary::FlightStats;
 
 /// One row of the flight list.
@@ -19,6 +20,9 @@ pub struct FlightRow {
     pub title: Option<String>,
     pub vehicle: Option<String>,
     pub start_utc: Option<String>,
+    /// `gps` when the time comes from the log; `user` or `path` when it is a date supplied from
+    /// outside, which is only as exact as that source.
+    pub start_source: Option<String>,
     pub duration_s: f64,
     pub armed_s: Option<f64>,
     pub distance_m: Option<f64>,
@@ -47,6 +51,8 @@ pub struct NewFlight<'a> {
     pub messages: u64,
     pub skipped_bytes: u64,
     pub stats: &'a FlightStats,
+    /// Start time as Unix microseconds and where it came from.
+    pub start: Option<(i64, StartSource)>,
     pub series: &'a [SeriesInfo],
     /// Message types that have a min/max level file, with its relative path.
     pub levels: &'a [(String, String)],
@@ -88,35 +94,97 @@ impl Catalog {
     }
 
     fn migrate(&self) -> Result<()> {
-        let has_version: i64 = self.conn.query_row(
-            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'schema_version'",
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_version
+             (version INTEGER NOT NULL, applied_at TIMESTAMP NOT NULL)",
+        )?;
+        let current: i32 = self.conn.query_row(
+            "SELECT coalesce(max(version), 0) FROM schema_version",
             [],
             |r| r.get(0),
         )?;
-        if has_version == 0 {
-            self.conn.execute_batch("BEGIN")?;
-            let created = self.conn.execute_batch(SCHEMA_V1).and_then(|()| {
-                self.conn.execute(
-                    "INSERT INTO schema_version VALUES (?, now()::TIMESTAMP)",
-                    params![SCHEMA_VERSION],
-                )
-            });
-            return match created {
-                Ok(_) => Ok(self.conn.execute_batch("COMMIT")?),
-                Err(err) => {
-                    let _ = self.conn.execute_batch("ROLLBACK");
-                    Err(err.into())
-                }
-            };
-        }
-        let version: i32 =
-            self.conn
-                .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))?;
-        if version > SCHEMA_VERSION {
+        if current > SCHEMA_VERSION {
             return Err(StoreError::Invalid(format!(
-                "this library was written by a newer ZipFlight (schema {version}, this build knows {SCHEMA_VERSION})"
+                "this library was written by a newer ZipFlight (schema {current}, this build knows {SCHEMA_VERSION})"
             )));
         }
+        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
+            self.conn.execute_batch("BEGIN")?;
+            let applied = self.conn.execute_batch(sql).and_then(|()| {
+                self.conn.execute(
+                    "INSERT INTO schema_version VALUES (?, now()::TIMESTAMP)",
+                    params![version],
+                )
+            });
+            if let Err(err) = applied {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(err.into());
+            }
+            self.conn.execute_batch("COMMIT")?;
+        }
+        Ok(())
+    }
+
+    /// Deletes every row of a flight and returns its directory, or `None` when there is no such
+    /// flight. Vehicles and configs stay: other flights may share them.
+    pub fn delete_flight(&self, flight_id: &str) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT dir FROM flights WHERE flight_id = ?")?;
+        let mut rows = stmt.query(params![flight_id])?;
+        let dir: String = match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => return Ok(None),
+        };
+        self.conn.execute_batch("BEGIN")?;
+        let tables = [
+            "events",
+            "series_instances",
+            "series_fields",
+            "series",
+            "files",
+            "flight_tags",
+            "flights",
+        ];
+        for table in tables {
+            let sql = format!("DELETE FROM {table} WHERE flight_id = ?");
+            if let Err(err) = self.conn.execute(&sql, params![flight_id]) {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(err.into());
+            }
+        }
+        self.conn.execute_batch("COMMIT")?;
+        Ok(Some(dir))
+    }
+
+    /// Start time of a flight as `(Unix microseconds, source)`; `None` when it has no date.
+    pub fn flight_start(&self, flight_id: &str) -> Result<Option<(i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT epoch_us(start_utc), start_source FROM flights
+             WHERE flight_id = ? AND start_utc IS NOT NULL",
+        )?;
+        let mut rows = stmt.query(params![flight_id])?;
+        Ok(match rows.next()? {
+            Some(row) => Some((
+                row.get(0)?,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            )),
+            None => None,
+        })
+    }
+
+    /// Sets a flight's start time from a source other than the log.
+    pub fn set_flight_start(
+        &self,
+        flight_id: &str,
+        unix_us: i64,
+        source: StartSource,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE flights SET start_utc = make_timestamp(CAST(? AS BIGINT)), start_source = ?
+             WHERE flight_id = ?",
+            params![unix_us, source.as_str(), flight_id],
+        )?;
         Ok(())
     }
 
@@ -155,15 +223,15 @@ impl Catalog {
             "INSERT INTO flights (flight_id, vehicle_id, config_id, title, start_utc, utc_offset_us,
                 first_t_us, last_t_us, duration_s, armed_s, distance_m, max_alt_m, max_speed_ms,
                 batt_used_mah, batt_min_v, home_lat, home_lon, min_lon, min_lat, max_lon, max_lat,
-                track_preview, messages, skipped_bytes, dir, imported_at)
+                track_preview, messages, skipped_bytes, dir, start_source, imported_at)
              VALUES (?, ?, ?, ?, make_timestamp(CAST(? AS BIGINT)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, now()::TIMESTAMP)",
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, now()::TIMESTAMP)",
             params![
                 f.flight_id,
                 vehicle_id,
                 config_id,
                 f.title,
-                s.start_unix_us(),
+                f.start.map(|(us, _)| us),
                 s.utc_offset_us,
                 s.first_t_us,
                 s.last_t_us,
@@ -184,6 +252,7 @@ impl Catalog {
                 f.messages as i64,
                 f.skipped_bytes as i64,
                 f.dir,
+                f.start.map(|(_, source)| source.as_str()),
             ],
         )?;
 
@@ -342,11 +411,12 @@ impl Catalog {
                     strftime(f.start_utc, '%Y-%m-%d %H:%M:%S'),
                     f.duration_s, f.armed_s, f.distance_m, f.max_alt_m, f.max_speed_ms,
                     f.batt_used_mah, f.batt_min_v,
-                    coalesce(b.failsafes, 0), coalesce(b.errors, 0), coalesce(b.crashes, 0), f.dir
+                    coalesce(b.failsafes, 0), coalesce(b.errors, 0), coalesce(b.crashes, 0), f.dir,
+                    f.start_source
              FROM flights f
              LEFT JOIN vehicles v USING (vehicle_id)
              LEFT JOIN flight_badges b USING (flight_id)
-             ORDER BY f.start_utc DESC NULLS LAST, f.imported_at DESC",
+             ORDER BY f.start_utc DESC NULLS LAST, f.title DESC, f.imported_at DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(FlightRow {
@@ -365,6 +435,7 @@ impl Catalog {
                 errors: r.get(12)?,
                 crashes: r.get(13)?,
                 dir: r.get(14)?,
+                start_source: r.get(15)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

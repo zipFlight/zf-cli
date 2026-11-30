@@ -16,7 +16,13 @@ desktop app does not use the library yet, and there is no replay. See
 zf import --library ~/ZipFlight ~/logs/*.BIN   # add --link to leave the originals where they are
 zf list   --library ~/ZipFlight
 zf verify --library ~/ZipFlight --hashes
+zf remove --library ~/ZipFlight <flight id>
 ```
+
+A log without GPS time carries no date. `zf import` then uses `--date 2026-11-29` (optionally
+with `14:30`, UTC) or, without it, a date in the file's path such as a folder named `2026-11-29`.
+`zf import --reimport` replaces flights already in the library, which is how flights imported by
+an older build get files that newer builds add.
 
 `ZF_LIBRARY` can replace `--library`. The first build compiles DuckDB and takes a while.
 
@@ -28,7 +34,7 @@ zf verify --library ~/ZipFlight --hashes
 | `crates/zf-ingest` | Log parser interface, format detection and the ArduPilot DataFlash parser |
 | `crates/zf-store` | The library: DuckDB catalog, Parquet telemetry, import, verify |
 | `crates/zf-sync`, `zf-media`, `zf-render` | Placeholders for later milestones |
-| `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`) |
+| `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`, `remove`) |
 | `app/` | Desktop app: Tauri 2 shell in `app/src-tauri`, React frontend in `app/src` |
 | `spikes/` | M0 experiments, a separate Cargo workspace |
 | `tools/` | [ap2mcap.py](tools/README.md), the ArduPilot-to-MCAP converter |

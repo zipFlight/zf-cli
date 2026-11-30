@@ -2,7 +2,9 @@
 //! The ZipFlight library: a plain folder with one DuckDB catalog, per-flight Parquet telemetry
 //! and the original files. See docs/LLD.md sections 2 to 4 and 7.
 
+pub mod canonical;
 pub mod catalog;
+pub mod dates;
 pub mod error;
 mod import;
 pub mod parquet_sink;
@@ -12,6 +14,7 @@ pub mod summary;
 use std::path::{Path, PathBuf};
 
 pub use catalog::{Catalog, FlightRow};
+pub use dates::{StartSource, parse_user_date};
 pub use error::{Result, StoreError};
 pub use import::{ImportOptions, ImportOutcome};
 pub use zf_model as model;
@@ -68,6 +71,19 @@ impl Library {
         self.catalog.list_flights()
     }
 
+    /// Removes a flight: its catalog rows and its folder, including the copy of the log kept
+    /// there. Returns false when the library has no such flight.
+    pub fn remove_flight(&mut self, flight_id: &str) -> Result<bool> {
+        let Some(dir) = self.catalog.delete_flight(flight_id)? else {
+            return Ok(false);
+        };
+        let path = self.root.join(dir);
+        if path.exists() {
+            std::fs::remove_dir_all(path)?;
+        }
+        Ok(true)
+    }
+
     /// Checks the library against its catalog and returns a description of every problem:
     /// missing telemetry files, row counts that differ, and (with `hashes`) stored originals
     /// whose content no longer matches the hash recorded at import.
@@ -109,33 +125,5 @@ impl Library {
             }
         }
         Ok(problems)
-    }
-}
-
-/// Calendar year of a Unix timestamp in seconds (proleptic Gregorian, UTC).
-pub(crate) fn year_of_unix(seconds: i64) -> i64 {
-    // Days-to-civil conversion after Howard Hinnant's algorithm.
-    let days = seconds.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    yoe + era * 400 + i64::from(month <= 2)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::year_of_unix;
-
-    #[test]
-    fn year_from_unix_time() {
-        assert_eq!(year_of_unix(0), 1970);
-        assert_eq!(year_of_unix(1_764_235_982), 2025); // 2025-11-27
-        assert_eq!(year_of_unix(1_735_689_599), 2024); // 2024-12-31 23:59:59
-        assert_eq!(year_of_unix(1_735_689_600), 2025); // 2025-01-01 00:00:00
-        assert_eq!(year_of_unix(951_782_400), 2000); // 2000-02-29
     }
 }

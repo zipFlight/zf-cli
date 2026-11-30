@@ -54,8 +54,14 @@ zipflight/
 ```
 
 `flight_id` is the first 16 hex digits of the log's BLAKE3 hash, so the same log gets the same id
-in every library and importing it twice is a no-op. Flights whose log has no GPS time go under
-`flights/undated/`. Paths stored in the catalog are relative to the library root.
+in every library and importing it twice is a no-op.
+
+A log without GPS has no usable time: the flight controller has no clock, and the file time on
+the card is 1980. Such a flight takes its date from `--date` when given, else from a date in the
+file's path (`.../2026-11-29/00000083.BIN`, nearest name first). `flights.start_source` records
+which (`gps`, `user`, `path`); only `gps` is exact. Importing an undated flight again from a
+dated folder gives it the date; a GPS time is never replaced. Flights with no date at all go
+under `flights/undated/`. Paths stored in the catalog are relative to the library root.
 
 An import writes everything under `staging/<flight_id>/`, moves the folder into place with one
 rename once the log has parsed completely, and then writes the catalog rows in one transaction.
@@ -80,6 +86,9 @@ is the reference where it differs from the draft below. The differences:
   flights would share a config. The per-flight `params.param` keeps every parameter.
 - Vehicles are matched by the board id in the log's boot messages.
 - `videos` and `jobs` are not created yet; they arrive with M3 and M2.
+- Schema changes are numbered steps in `schema.rs` (`MIGRATIONS`). Opening a library applies the
+  steps it lacks, each in its own transaction; a library from a newer build is refused.
+  Version 2 added `flights.start_source`.
 - Distance and top speed count only while armed, so GPS wander on the ground is left out.
 
 ```sql
@@ -325,7 +334,12 @@ Later phases add to the same table: rule-based health checks write events such a
   `<TYPE>.l1.parquet`: per 20 ms bucket and instance, `<field>_min` and `<field>_max` for every
   numeric field. DuckDB writes it from the full file during import.
 - `canonical/signals.parquet` holds firmware-neutral signals at 10 Hz for the list view, overlays
-  and later AI use:
+  and later AI use. It always has the same columns (`zf_store::canonical::SIGNALS`); a signal the
+  log has no source for is null. Each row holds the latest value at or before its time, and a
+  value older than 2 s counts as missing, except `mode`, which holds until the next change.
+  `alt_rel` falls back to the barometer when the log has no position estimate, and the `rc_*`
+  channels follow the `RCMAP_*` parameters. DuckDB builds the file during import
+  (`zf-store/src/canonical.rs`):
 
 | Signal | ArduPilot source | PX4 source |
 |---|---|---|
@@ -341,7 +355,9 @@ Later phases add to the same table: rule-based health checks write events such a
 | `mode` | `MODE` | `vehicle_status.nav_state` |
 | `rc_roll, rc_pitch, rc_thr, rc_yaw` | `RCIN` | `input_rc` |
 
-Mapping tables live in `zf-ingest/mapping/*.toml` so new firmware versions need no code change.
+The ArduPilot mapping is in code for now (`ardupilot_sources`). Moving the tables to
+`zf-ingest/mapping/*.toml`, so that new firmware versions need no code change, waits until the
+PX4 mapping shows what the two have in common.
 
 ## 5. Ingest
 

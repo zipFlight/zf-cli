@@ -42,6 +42,14 @@ enum Command {
         /// Record where the originals are instead of copying them into the library.
         #[arg(long)]
         link: bool,
+        /// Flight date for logs without GPS time: YYYY-MM-DD, optionally with HH:MM (UTC).
+        /// Without it, a date in the file's path (such as a folder named 2026-11-29) is used.
+        #[arg(long, value_name = "DATE")]
+        date: Option<String>,
+        /// Import again logs that are already in the library, replacing what was stored.
+        /// Use after an upgrade that adds derived files.
+        #[arg(long)]
+        reimport: bool,
         /// Flight logs (.bin).
         #[arg(required = true)]
         paths: Vec<PathBuf>,
@@ -53,6 +61,14 @@ enum Command {
         /// Print the list as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Remove flights from a library, including the copies of their logs kept there.
+    Remove {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Flight ids, as shown by `zf list`.
+        #[arg(required = true)]
+        flights: Vec<String>,
     },
     /// Check a library against its catalog.
     Verify {
@@ -78,8 +94,20 @@ fn main() -> ExitCode {
         Command::Import {
             library,
             link,
+            date,
+            reimport,
             paths,
-        } => report(import(&library, link, &paths)),
+        } => report(import(
+            &library,
+            ImportOptions {
+                link,
+                replace: reimport,
+                date_unix_us: None,
+            },
+            date.as_deref(),
+            &paths,
+        )),
+        Command::Remove { library, flights } => report(remove(&library, &flights)),
         Command::List { library, json } => report(list(&library, json)),
         Command::Verify { library, hashes } => report(verify(&library, hashes)),
     }
@@ -97,25 +125,48 @@ fn report(result: zf_store::Result<bool>) -> ExitCode {
     }
 }
 
-fn import(library: &Path, link: bool, paths: &[PathBuf]) -> zf_store::Result<bool> {
+fn import(
+    library: &Path,
+    mut options: ImportOptions,
+    date: Option<&str>,
+    paths: &[PathBuf],
+) -> zf_store::Result<bool> {
+    let date_unix_us = match date {
+        Some(text) => Some(zf_store::parse_user_date(text).ok_or_else(|| {
+            zf_store::StoreError::Invalid(format!(
+                "cannot read the date '{text}'; write it as 2026-11-29 or 2026-11-29 14:30"
+            ))
+        })?),
+        None => None,
+    };
     let mut lib = Library::open(library)?;
-    let options = ImportOptions { link };
+    options.date_unix_us = date_unix_us;
+    let dated = |source: Option<&str>| match source {
+        Some("gps") => "",
+        Some("user") => "; date as given",
+        Some("path") => "; date taken from the folder name",
+        _ => "; no date, as the log has no GPS time and the path has none (use --date)",
+    };
     let mut all_ok = true;
     for path in paths {
         match lib.import_log(path, &options, &CancelToken::new()) {
-            Ok(o) if o.already_imported => {
-                println!(
-                    "{}: already in the library as {}",
-                    path.display(),
-                    o.flight_id
-                );
-            }
+            Ok(o) if o.already_imported => println!(
+                "{}: already in the library as {}{}",
+                path.display(),
+                o.flight_id,
+                if o.date_updated {
+                    dated(o.start_source)
+                } else {
+                    ""
+                }
+            ),
             Ok(o) => println!(
-                "{}: imported as {} ({} messages, {:.2} s)",
+                "{}: imported as {} ({} messages, {:.2} s){}",
                 path.display(),
                 o.flight_id,
                 o.messages,
-                o.seconds
+                o.seconds,
+                dated(o.start_source)
             ),
             Err(err) => {
                 eprintln!("{}: {err} [{}]", path.display(), err.code());
@@ -165,7 +216,7 @@ fn list(library: &Path, json: bool) -> zf_store::Result<bool> {
         println!(
             "{:<16}  {:<19}  {:<12} {:>7.1} {:>7} {:>8} {:>6} {:>6} {:>6}  {:<8} {}",
             f.flight_id,
-            f.start_utc.as_deref().unwrap_or("no GPS time"),
+            start_text(f),
             f.vehicle.as_deref().unwrap_or("-"),
             f.duration_s / 60.0,
             num(f.armed_s.map(|s| s / 60.0), 1),
@@ -179,6 +230,31 @@ fn list(library: &Path, json: bool) -> zf_store::Result<bool> {
     }
     println!("{} flights", flights.len());
     Ok(true)
+}
+
+fn remove(library: &Path, flights: &[String]) -> zf_store::Result<bool> {
+    let mut lib = Library::open(library)?;
+    let mut all_ok = true;
+    for id in flights {
+        if lib.remove_flight(id)? {
+            println!("{id}: removed");
+        } else {
+            eprintln!("{id}: no such flight");
+            all_ok = false;
+        }
+    }
+    Ok(all_ok)
+}
+
+/// Start time for the list. A date that did not come from the log is shown without seconds and
+/// marked, and without a time when only the day is known.
+fn start_text(f: &zf_store::FlightRow) -> String {
+    match (&f.start_utc, f.start_source.as_deref()) {
+        (None, _) => "no date".to_string(),
+        (Some(t), Some("gps") | None) => t.clone(),
+        (Some(t), _) if t.ends_with("00:00:00") => format!("{} (est.)", &t[..10]),
+        (Some(t), _) => format!("{} (est.)", &t[..16.min(t.len())]),
+    }
 }
 
 fn verify(library: &Path, hashes: bool) -> zf_store::Result<bool> {

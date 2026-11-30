@@ -43,8 +43,9 @@ guesses, not commitments. Total: about 14 weeks.
 | PX4 parser | Open |
 | Parquet sink, min/max levels, summary sink | Done; one parse feeds both sinks |
 | Library layout, DuckDB schema v1, staged import, `zf import / list / verify` | Done; four BFQ logs (88 MB) import in 1 to 2 s each, telemetry takes about 70% of the log's size |
-| Canonical `signals.parquet` (10 Hz merged signals) | Open; only `canonical/track.parquet` so far |
-| Date for flights without GPS time | Open; they import as undated, to be set by hand in the app |
+| Canonical `signals.parquet` (10 Hz merged signals) | Done for ArduPilot; about 0.8 MB for a 30-minute flight |
+| Date for flights without GPS time | Done: `--date`, else a date in the file's path; marked as estimated |
+| Schema migrations, `zf import --reimport`, `zf remove` | Done; schema version 2 |
 
 ## M0 spikes
 

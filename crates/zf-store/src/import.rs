@@ -20,10 +20,11 @@ use zf_ingest::{CancelToken, LogSource, MessageSink};
 use zf_model::{Event, FieldType, LogKind, MsgSchema, TimeUs, Value};
 
 use crate::catalog::{NewFlight, sql_ident, sql_string};
+use crate::dates::{StartSource, date_from_path, year_of_unix};
 use crate::error::{Result, StoreError};
 use crate::parquet_sink::{ParquetSink, SeriesInfo, TIME_COLUMN};
 use crate::summary::{FlightStats, SummarySink};
-use crate::{FLIGHTS_DIR, Library, STAGING_DIR, year_of_unix};
+use crate::{FLIGHTS_DIR, Library, STAGING_DIR, canonical};
 
 /// Message types logged faster than this get a min/max level (decision 0004).
 const LEVEL_MIN_RATE_HZ: f64 = 200.0;
@@ -36,13 +37,23 @@ const LEVEL_BUCKET_US: i64 = 20_000;
 pub struct ImportOptions {
     /// Leave the original file where it is and only record its path.
     pub link: bool,
+    /// Flight date as Unix microseconds, for logs that carry no GPS time. Without it the
+    /// importer looks for a date in the file's path.
+    pub date_unix_us: Option<i64>,
+    /// Import again a log that is already in the library, replacing what was stored for it.
+    /// Use after an upgrade that adds derived files. Notes and tags of the flight are lost.
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ImportOutcome {
     pub flight_id: String,
-    /// True when this exact file was imported before; nothing was written.
+    /// True when this exact file was imported before; no files were written.
     pub already_imported: bool,
+    /// Where the flight's date came from; `None` when it has none.
+    pub start_source: Option<&'static str>,
+    /// True when a flight already in the library got its date from this import.
+    pub date_updated: bool,
     pub messages: u64,
     pub skipped_bytes: u64,
     pub seconds: f64,
@@ -60,10 +71,40 @@ impl Library {
         let data = std::fs::read(path)?;
         let source_bytes = data.len() as u64;
         let file_id = blake3::hash(&data).to_hex().to_string();
-        if let Some(flight_id) = self.catalog.flight_of_file(&file_id)? {
+        let known = self.catalog.flight_of_file(&file_id)?;
+        if options.replace
+            && let Some(flight_id) = &known
+        {
+            // Keep a date the flight was given by hand unless a new one comes with this import.
+            let kept = self
+                .catalog
+                .flight_start(flight_id)?
+                .filter(|(_, s)| s == "user");
+            self.remove_flight(flight_id)?;
+            let mut options = options.clone();
+            options.replace = false;
+            options.date_unix_us = options.date_unix_us.or(kept.map(|(us, _)| us));
+            return self.import_log(path, &options, cancel);
+        }
+        if let Some(flight_id) = known {
+            // The flight is there. If it has no date yet, or the user now gives one for a
+            // flight dated from its path, take the date; a GPS time is never replaced.
+            let existing = self.catalog.flight_start(&flight_id)?;
+            let offered = match &existing {
+                None => fallback_start(path, options),
+                Some((_, source)) if source == StartSource::Path.as_str() => {
+                    options.date_unix_us.map(|us| (us, StartSource::User))
+                }
+                Some(_) => None,
+            };
+            if let Some((unix_us, source)) = offered {
+                self.catalog.set_flight_start(&flight_id, unix_us, source)?;
+            }
             return Ok(ImportOutcome {
                 flight_id,
                 already_imported: true,
+                start_source: offered.map(|(_, source)| source.as_str()),
+                date_updated: offered.is_some(),
                 messages: 0,
                 skipped_bytes: 0,
                 seconds: started.elapsed().as_secs_f64(),
@@ -102,10 +143,12 @@ impl Library {
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&staging);
         }
-        let (messages, skipped_bytes) = result?;
+        let (messages, skipped_bytes, start_source) = result?;
         Ok(ImportOutcome {
             flight_id,
             already_imported: false,
+            start_source: start_source.map(StartSource::as_str),
+            date_updated: false,
             messages,
             skipped_bytes,
             seconds: started.elapsed().as_secs_f64(),
@@ -124,7 +167,7 @@ impl Library {
         source_bytes: u64,
         options: &ImportOptions,
         cancel: &CancelToken,
-    ) -> Result<(u64, u64)> {
+    ) -> Result<(u64, u64, Option<StartSource>)> {
         // Parse once, feeding the Parquet writer and the summary together.
         let telemetry = staging.join("telemetry");
         let mut parquet = ParquetSink::new(&telemetry)?;
@@ -142,6 +185,14 @@ impl Library {
             write_track(&staging.join("canonical").join("track.parquet"), &stats)?;
         }
         let levels = self.write_levels(&telemetry, &series)?;
+        std::fs::create_dir_all(staging.join("canonical"))?;
+        canonical::write_signals(
+            self.catalog.connection(),
+            &telemetry,
+            &staging.join("canonical").join("signals.parquet"),
+            &series,
+            &stats,
+        )?;
 
         let source_name = path
             .file_name()
@@ -157,8 +208,12 @@ impl Library {
 
         // Move into place, then record it. If the catalog write fails, take the folder away
         // again so that folder and catalog never disagree.
-        let year = match stats.start_unix_us() {
-            Some(us) => year_of_unix(us / 1_000_000).to_string(),
+        let start = stats
+            .start_unix_us()
+            .map(|us| (us, StartSource::Gps))
+            .or_else(|| fallback_start(path, options));
+        let year = match start {
+            Some((us, _)) => year_of_unix(us / 1_000_000).to_string(),
             None => "undated".to_string(),
         };
         let rel_dir = format!("{FLIGHTS_DIR}/{year}/{flight_id}");
@@ -189,6 +244,7 @@ impl Library {
             messages: log_summary.messages,
             skipped_bytes: log_summary.skipped_bytes,
             stats: &stats,
+            start,
             series: &series,
             levels: &levels,
         });
@@ -196,7 +252,11 @@ impl Library {
             let _ = std::fs::remove_dir_all(&final_dir);
             return Err(err);
         }
-        Ok((log_summary.messages, log_summary.skipped_bytes))
+        Ok((
+            log_summary.messages,
+            log_summary.skipped_bytes,
+            start.map(|(_, source)| source),
+        ))
     }
 
     /// Writes a reduced copy (minimum and maximum per 20 ms bucket) of every high-rate message
@@ -261,6 +321,14 @@ impl Library {
         }
         Ok(levels)
     }
+}
+
+/// The date for a log without GPS time: the user's, else one found in the path.
+fn fallback_start(path: &Path, options: &ImportOptions) -> Option<(i64, StartSource)> {
+    options
+        .date_unix_us
+        .map(|us| (us, StartSource::User))
+        .or_else(|| date_from_path(path).map(|us| (us, StartSource::Path)))
 }
 
 /// Feeds two sinks from one parse.

@@ -73,6 +73,11 @@ const GPS_WEEK: u16 = 2394;
 const GPS_MS: u32 = 380_000_000;
 
 fn synthetic_log() -> Vec<u8> {
+    synthetic_log_with(true)
+}
+
+/// The same flight, with or without a GPS on board.
+fn synthetic_log_with(gps: bool) -> Vec<u8> {
     let mut log = Log::new();
     log.fmt(10, "MSG", 3 + 8 + 64, "QZ", "TimeUS,Message");
     log.fmt(11, "PARM", 3 + 8 + 16 + 4, "QNf", "TimeUS,Name,Value");
@@ -152,7 +157,7 @@ fn synthetic_log() -> Vec<u8> {
                 .put(10.0f32.to_le_bytes())
                 .put((250.0 + 100.0 * frac).to_le_bytes());
         }
-        if ms % 200 == 0 {
+        if gps && ms % 200 == 0 {
             // Fly due north at 10 m/s from 36.72 N, 4.42 W.
             let north_m = 10.0 * ms as f64 / 1000.0;
             let lat = 36.72 + north_m / 111_195.0;
@@ -250,6 +255,7 @@ fn imports_a_log_into_a_library() {
         "source/00000001.BIN",
         "params.param",
         "canonical/track.parquet",
+        "canonical/signals.parquet",
         "telemetry/IMU.parquet",
         "telemetry/IMU.l1.parquet",
         "telemetry/BAT.parquet",
@@ -324,6 +330,49 @@ fn imports_a_log_into_a_library() {
         )
         .unwrap();
     assert_eq!((buckets, lo, hi), ((SECONDS * 50) as i64, -10.0, 9.0));
+
+    // Canonical signals: one row per 100 ms, firmware-neutral names, nulls where the log has
+    // no source for a signal.
+    let signals = dir
+        .join("canonical/signals.parquet")
+        .to_string_lossy()
+        .replace('\'', "''");
+    let (rows, step, lat, volts, rolls, modes): (i64, i64, i64, i64, i64, i64) = conn
+        .query_row(
+            &format!(
+                "SELECT count(*), max(t_us) - min(t_us), count(lat), count(batt_v), count(roll),
+                        count(*) FILTER (WHERE mode = 'Loiter')
+                 FROM read_parquet('{signals}')"
+            ),
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!((rows, step), (51, 5_000_000));
+    assert_eq!((lat, volts, modes), (51, 51, 51));
+    assert_eq!(rolls, 0, "the log has no attitude messages");
+    // At 62.0 s: the fix logged at that instant, and the battery sample of the same instant.
+    let (lat, speed, volt): (f64, f64, f64) = conn
+        .query_row(
+            &format!(
+                "SELECT lat, speed, batt_v FROM read_parquet('{signals}') WHERE t_us = 62000000"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!((lat - (36.72 + 20.0 / 111_195.0)).abs() < 1e-6, "{lat}");
+    assert!((speed - 10.0).abs() < 1e-6);
+    assert!((volt - 8.2).abs() < 1e-3, "{volt}");
 
     // Events.
     let events = events_of(lib.catalog(), &f.flight_id).unwrap();
@@ -416,7 +465,10 @@ fn linked_imports_leave_the_original_in_place() {
     let mut lib = Library::open(&root).unwrap();
     lib.import_log(
         &log_path,
-        &ImportOptions { link: true },
+        &ImportOptions {
+            link: true,
+            ..Default::default()
+        },
         &CancelToken::new(),
     )
     .unwrap();
@@ -486,4 +538,203 @@ fn verify_reports_damage() {
     assert!(problems.iter().any(|p| p.contains("original changed")));
     // Without hashing, only the missing file is noticed.
     assert_eq!(lib.verify(false).unwrap().len(), 1);
+}
+
+#[test]
+fn logs_without_gps_take_their_date_from_the_path() {
+    let scratch = Scratch::new("dates");
+    let dated = scratch.path().join("BFQ").join("2026-11-29");
+    let plain = scratch.path().join("plain");
+    std::fs::create_dir_all(&dated).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let no_gps = synthetic_log_with(false);
+    std::fs::write(dated.join("00000083.BIN"), &no_gps).unwrap();
+    // A second flight (one more byte of trailing padding makes it a different file).
+    let mut other = no_gps.clone();
+    other.push(0);
+    std::fs::write(plain.join("00000084.BIN"), &other).unwrap();
+
+    let root = scratch.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let cancel = CancelToken::new();
+    let from_path = lib
+        .import_log(
+            &dated.join("00000083.BIN"),
+            &ImportOptions::default(),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(from_path.start_source, Some("path"));
+    let undated = lib
+        .import_log(
+            &plain.join("00000084.BIN"),
+            &ImportOptions::default(),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(undated.start_source, None);
+
+    let flights = lib.flights().unwrap();
+    assert_eq!(flights[0].start_utc.as_deref(), Some("2026-11-29 00:00:00"));
+    assert_eq!(flights[0].start_source.as_deref(), Some("path"));
+    assert_eq!(
+        flights[0].dir,
+        format!("flights/2026/{}", from_path.flight_id)
+    );
+    assert_eq!(flights[0].distance_m, None);
+    assert_eq!(flights[1].start_utc, None);
+    assert_eq!(
+        flights[1].dir,
+        format!("flights/undated/{}", undated.flight_id)
+    );
+
+    // The same file seen again in a dated folder gives the undated flight its date.
+    let later = scratch.path().join("2026-11-30 evening");
+    std::fs::create_dir_all(&later).unwrap();
+    std::fs::write(later.join("00000084.BIN"), &other).unwrap();
+    let again = lib
+        .import_log(
+            &later.join("00000084.BIN"),
+            &ImportOptions::default(),
+            &cancel,
+        )
+        .unwrap();
+    assert!(again.already_imported && again.date_updated);
+    // A date from the user replaces one read from a path, and is used as given.
+    let by_user = ImportOptions {
+        date_unix_us: zf_store::parse_user_date("2026-11-29 16:10"),
+        ..Default::default()
+    };
+    let fixed = lib
+        .import_log(&dated.join("00000083.BIN"), &by_user, &cancel)
+        .unwrap();
+    assert!(fixed.date_updated);
+    assert_eq!(fixed.start_source, Some("user"));
+    // Once dated, importing again changes nothing.
+    let third = lib
+        .import_log(
+            &later.join("00000084.BIN"),
+            &ImportOptions::default(),
+            &cancel,
+        )
+        .unwrap();
+    assert!(!third.date_updated);
+
+    let flights = lib.flights().unwrap();
+    assert_eq!(flights[0].start_utc.as_deref(), Some("2026-11-30 00:00:00"));
+    assert_eq!(flights[1].start_utc.as_deref(), Some("2026-11-29 16:10:00"));
+    assert_eq!(flights[1].start_source.as_deref(), Some("user"));
+    assert_eq!(lib.verify(false).unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn gps_time_is_never_replaced() {
+    let scratch = Scratch::new("gpswins");
+    let dated = scratch.path().join("2020-01-01");
+    std::fs::create_dir_all(&dated).unwrap();
+    let log_path = write_log(&dated, "g.BIN");
+    let mut lib = Library::open(&scratch.path().join("library")).unwrap();
+    let by_user = ImportOptions {
+        date_unix_us: zf_store::parse_user_date("2021-02-03"),
+        ..Default::default()
+    };
+    let first = lib
+        .import_log(&log_path, &by_user, &CancelToken::new())
+        .unwrap();
+    assert_eq!(first.start_source, Some("gps"));
+    let again = lib
+        .import_log(&log_path, &by_user, &CancelToken::new())
+        .unwrap();
+    assert!(!again.date_updated);
+    assert_eq!(
+        lib.flights().unwrap()[0].start_utc.as_deref(),
+        Some("2025-11-27 09:33:02")
+    );
+}
+
+#[test]
+fn version_1_libraries_are_upgraded() {
+    let scratch = Scratch::new("migrate");
+    let root = scratch.path().join("library");
+    std::fs::create_dir_all(&root).unwrap();
+    {
+        let conn = duckdb::Connection::open(root.join("catalog.duckdb")).unwrap();
+        conn.execute_batch(zf_store::schema::SCHEMA_V1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO schema_version VALUES (1, now()::TIMESTAMP);
+             INSERT INTO flights (flight_id, title, start_utc, first_t_us, last_t_us, duration_s, dir, imported_at)
+             VALUES ('aaaa', 'with gps', TIMESTAMP '2026-11-20 11:43:42', 0, 1, 1.0, 'flights/2026/aaaa', now()::TIMESTAMP),
+                    ('bbbb', 'without', NULL, 0, 1, 1.0, 'flights/undated/bbbb', now()::TIMESTAMP);",
+        )
+        .unwrap();
+    }
+    let lib = Library::open(&root).unwrap();
+    let flights = lib.flights().unwrap();
+    assert_eq!(flights[0].start_source.as_deref(), Some("gps"));
+    assert_eq!(flights[1].start_source, None);
+    let versions: i64 = lib
+        .catalog()
+        .connection()
+        .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(versions, i64::from(zf_store::schema::SCHEMA_VERSION));
+    // Opening again applies nothing twice.
+    drop(lib);
+    assert_eq!(Library::open(&root).unwrap().flights().unwrap().len(), 2);
+}
+
+#[test]
+fn reimport_replaces_and_remove_deletes() {
+    let scratch = Scratch::new("replace");
+    let log_path = write_log(scratch.path(), "r.BIN");
+    let root = scratch.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let cancel = CancelToken::new();
+    let first = lib
+        .import_log(&log_path, &ImportOptions::default(), &cancel)
+        .unwrap();
+    let dir = root.join(&lib.flights().unwrap()[0].dir);
+    // A derived file is missing, as after an upgrade that introduced it.
+    std::fs::remove_file(dir.join("canonical/signals.parquet")).unwrap();
+
+    let replace = ImportOptions {
+        replace: true,
+        ..Default::default()
+    };
+    let second = lib.import_log(&log_path, &replace, &cancel).unwrap();
+    assert!(!second.already_imported);
+    assert_eq!(second.flight_id, first.flight_id);
+    assert!(dir.join("canonical/signals.parquet").exists());
+    assert_eq!(lib.flights().unwrap().len(), 1);
+    let events: i64 = lib
+        .catalog()
+        .connection()
+        .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 3 + 4, "rows are replaced, not added");
+
+    assert!(lib.remove_flight(&first.flight_id).unwrap());
+    assert!(!lib.remove_flight(&first.flight_id).unwrap());
+    assert!(!dir.exists());
+    assert_eq!(lib.flights().unwrap().len(), 0);
+    for table in [
+        "files",
+        "series",
+        "series_fields",
+        "series_instances",
+        "events",
+    ] {
+        let rows: i64 = lib
+            .catalog()
+            .connection()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+    // And it can come back.
+    assert!(
+        !lib.import_log(&log_path, &ImportOptions::default(), &cancel)
+            .unwrap()
+            .already_imported
+    );
 }

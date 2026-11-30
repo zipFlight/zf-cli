@@ -41,6 +41,8 @@ pub struct FlightRow {
     /// `[[lat, lon], ...]`, about 200 points, for a thumbnail of the track.
     pub track_preview: Option<serde_json::Value>,
     pub dir: String,
+    /// The user's tags, sorted.
+    pub tags: Vec<String>,
 }
 
 /// Which flights to list. Every condition that is set must hold.
@@ -55,6 +57,8 @@ pub struct FlightFilter {
     pub date_to: Option<String>,
     /// Only flights with at least one of these: `failsafe`, `error`, `crash`, `marker`.
     pub flags: Vec<String>,
+    /// Only flights that carry every one of these tags.
+    pub tags: Vec<String>,
     /// Only flights rated at least this (1 to 5).
     pub min_rating: Option<i8>,
 }
@@ -163,6 +167,34 @@ pub struct FlightPatch {
     pub notes: Option<String>,
     pub location: Option<String>,
     pub rating: Option<i8>,
+    /// The complete new set of tags; an empty list removes them all.
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TagRow {
+    pub tag: String,
+    pub flights: i64,
+}
+
+/// Longest tag kept, in characters.
+const TAG_MAX_CHARS: usize = 40;
+
+/// Tidies tags as typed: trimmed, inner whitespace collapsed, cut to a sane length, empty ones
+/// dropped, and no two that differ only in letter case (the first spelling wins).
+pub fn clean_tags(tags: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    tags.iter()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|t| {
+            t.chars()
+                .take(TAG_MAX_CHARS)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
+        .collect()
 }
 
 /// A whole flight reduced to a few hundred points per signal, for the overview plot.
@@ -179,7 +211,9 @@ const FLIGHT_COLUMNS: &str = "f.flight_id, f.title, f.vehicle_id, v.name,
     f.duration_s, f.armed_s, f.distance_m, f.max_alt_m, f.max_speed_ms,
     f.batt_used_mah, f.batt_min_v,
     coalesce(b.failsafes, 0), coalesce(b.errors, 0), coalesce(b.crashes, 0),
-    coalesce(b.markers, 0), f.rating, f.location, f.track_preview, f.dir";
+    coalesce(b.markers, 0), f.rating, f.location, f.track_preview, f.dir,
+    (SELECT string_agg(t.tag, chr(31) ORDER BY lower(t.tag)) FROM flight_tags t
+     WHERE t.flight_id = f.flight_id)";
 const FLIGHT_FROM: &str = "FROM flights f
     LEFT JOIN vehicles v USING (vehicle_id)
     LEFT JOIN flight_badges b USING (flight_id)";
@@ -208,6 +242,10 @@ fn flight_row(r: &duckdb::Row) -> duckdb::Result<FlightRow> {
         location: r.get(18)?,
         track_preview: preview.and_then(|json| serde_json::from_str(&json).ok()),
         dir: r.get(20)?,
+        tags: r
+            .get::<_, Option<String>>(21)?
+            .map(|joined| joined.split('\u{1f}').map(str::to_string).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -225,16 +263,21 @@ impl Catalog {
         let mut args: Vec<Sql> = Vec::new();
         for word in filter.text.as_deref().unwrap_or("").split_whitespace() {
             let fields = ["f.title", "f.notes", "f.location", "v.name", "f.flight_id"];
-            let any: Vec<String> = fields
+            let mut any: Vec<String> = fields
                 .iter()
                 .map(|f| format!("{f} ILIKE ? ESCAPE '\\'"))
                 .collect();
+            any.push(
+                "EXISTS (SELECT 1 FROM flight_tags t WHERE t.flight_id = f.flight_id \
+                 AND t.tag ILIKE ? ESCAPE '\\')"
+                    .into(),
+            );
             conditions.push(format!("({})", any.join(" OR ")));
             let escaped = word
                 .replace('\\', "\\\\")
                 .replace('%', "\\%")
                 .replace('_', "\\_");
-            for _ in 0..5 {
+            for _ in 0..6 {
                 args.push(Sql::Text(format!("%{escaped}%")));
             }
         }
@@ -263,6 +306,14 @@ impl Catalog {
             .collect();
         if !flags.is_empty() {
             conditions.push(format!("({})", flags.join(" OR ")));
+        }
+        for tag in clean_tags(&filter.tags) {
+            conditions.push(
+                "EXISTS (SELECT 1 FROM flight_tags t WHERE t.flight_id = f.flight_id \
+                 AND lower(t.tag) = lower(?))"
+                    .into(),
+            );
+            args.push(Sql::Text(tag));
         }
         if let Some(rating) = filter.min_rating.filter(|r| *r > 0) {
             conditions.push("f.rating >= ?".into());
@@ -348,15 +399,15 @@ impl Catalog {
         };
         let mut detail = FlightDetail {
             row: flight_row(r)?,
-            notes: r.get(21)?,
-            firmware: r.get(22)?,
-            autopilot: r.get(23)?,
-            config_id: r.get(24)?,
-            first_t_us: r.get(25)?,
-            last_t_us: r.get(26)?,
-            messages: r.get(27)?,
-            skipped_bytes: r.get(28)?,
-            imported_at: r.get(29)?,
+            notes: r.get(22)?,
+            firmware: r.get(23)?,
+            autopilot: r.get(24)?,
+            config_id: r.get(25)?,
+            first_t_us: r.get(26)?,
+            last_t_us: r.get(27)?,
+            messages: r.get(28)?,
+            skipped_bytes: r.get(29)?,
+            imported_at: r.get(30)?,
             files: Vec::new(),
             series: Vec::new(),
         };
@@ -427,17 +478,81 @@ impl Catalog {
                 Sql::TinyInt(rating)
             });
         }
-        if sets.is_empty() {
-            let exists: i64 = self.connection().query_row(
-                "SELECT count(*) FROM flights WHERE flight_id = ?",
-                params![flight_id],
-                |r| r.get(0),
-            )?;
-            return Ok(exists > 0);
+        let exists: i64 = self.connection().query_row(
+            "SELECT count(*) FROM flights WHERE flight_id = ?",
+            params![flight_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(false);
         }
-        args.push(Sql::Text(flight_id.to_string()));
-        let sql = format!("UPDATE flights SET {} WHERE flight_id = ?", sets.join(", "));
-        Ok(self.connection().execute(&sql, params_from_iter(args))? > 0)
+        if !sets.is_empty() {
+            args.push(Sql::Text(flight_id.to_string()));
+            let sql = format!("UPDATE flights SET {} WHERE flight_id = ?", sets.join(", "));
+            self.connection().execute(&sql, params_from_iter(args))?;
+        }
+        if let Some(tags) = &patch.tags {
+            self.set_flight_tags(flight_id, tags)?;
+        }
+        Ok(true)
+    }
+
+    /// Replaces a flight's tags. A tag that exists in another spelling keeps that spelling, so
+    /// "FPV" and "fpv" do not become two tags. Tags no flight carries any more are forgotten.
+    fn set_flight_tags(&self, flight_id: &str, tags: &[String]) -> Result<()> {
+        let conn = self.connection();
+        conn.execute_batch("BEGIN")?;
+        let run = || -> Result<()> {
+            conn.execute(
+                "DELETE FROM flight_tags WHERE flight_id = ?",
+                params![flight_id],
+            )?;
+            for tag in clean_tags(tags) {
+                let mut stmt = conn.prepare("SELECT tag FROM tags WHERE lower(tag) = lower(?)")?;
+                let mut rows = stmt.query(params![tag])?;
+                let known: Option<String> = match rows.next()? {
+                    Some(row) => Some(row.get(0)?),
+                    None => None,
+                };
+                let tag = match known {
+                    Some(known) => known,
+                    None => {
+                        conn.execute("INSERT INTO tags (tag) VALUES (?)", params![tag])?;
+                        tag
+                    }
+                };
+                conn.execute(
+                    "INSERT INTO flight_tags (flight_id, tag) VALUES (?, ?)",
+                    params![flight_id, tag],
+                )?;
+            }
+            conn.execute(
+                "DELETE FROM tags WHERE tag NOT IN (SELECT tag FROM flight_tags)",
+                [],
+            )?;
+            Ok(())
+        };
+        match run() {
+            Ok(()) => Ok(conn.execute_batch("COMMIT")?),
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
+    }
+
+    /// Every tag in use with the number of flights that carry it, most used first.
+    pub fn tags(&self) -> Result<Vec<TagRow>> {
+        let mut stmt = self.connection().prepare(
+            "SELECT tag, count(*) FROM flight_tags GROUP BY tag ORDER BY 2 DESC, lower(tag)",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TagRow {
+                tag: r.get(0)?,
+                flights: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 }
 

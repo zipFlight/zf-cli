@@ -16,7 +16,7 @@ use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
     FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions, Library,
-    LibraryInfo, Overview, VehicleRow,
+    LibraryInfo, Overview, TagRow, VehicleRow,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -182,6 +182,11 @@ fn flights_list(
 #[tauri::command(async)]
 fn vehicles_list(state: State<AppState>) -> Api<Vec<VehicleRow>> {
     state.with_library(|lib| Ok(lib.catalog().vehicles()?))
+}
+
+#[tauri::command(async)]
+fn tags_list(state: State<AppState>) -> Api<Vec<TagRow>> {
+    state.with_library(|lib| Ok(lib.catalog().tags()?))
 }
 
 fn detail(lib: &Library, flight_id: &str) -> Api<FlightDetail> {
@@ -413,6 +418,7 @@ pub fn run() {
             library_info,
             flights_list,
             vehicles_list,
+            tags_list,
             flight_get,
             events_list,
             flight_update,

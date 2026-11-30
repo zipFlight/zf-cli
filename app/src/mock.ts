@@ -16,16 +16,16 @@ function row(p: Partial<FlightRow> & { flight_id: string }): FlightRow {
     title: null, vehicle_id: "v4c2f8da305a0", vehicle: "MatekH743", start_utc: null, start_source: null,
     duration_s: 0, armed_s: null, distance_m: null, max_alt_m: null, max_speed_ms: null,
     batt_used_mah: null, batt_min_v: null, failsafes: 0, errors: 0, crashes: 0, markers: 0,
-    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, ...p,
+    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, tags: [], ...p,
   };
 }
 
 let flights: FlightRow[] = [
   row({ flight_id: "53fb9a00e3813afd", title: "00000083", start_utc: "2026-11-29 00:00:00", start_source: "path",
         duration_s: 1663, armed_s: 1650, max_alt_m: 10.8, batt_min_v: 6.09, failsafes: 1, errors: 1,
-        rating: 4, location: "Field by the river" }),
+        rating: 4, location: "Field by the river", tags: ["endurance", "MaixCAM", "new battery"] }),
   row({ flight_id: "a37bb994d3438f88", title: "00000082", start_utc: "2026-11-29 00:00:00", start_source: "path",
-        duration_s: 1680, armed_s: 1662, max_alt_m: 8.2, batt_min_v: 6.06, failsafes: 1, errors: 1 }),
+        duration_s: 1680, armed_s: 1662, max_alt_m: 8.2, batt_min_v: 6.06, failsafes: 1, errors: 1, tags: ["endurance"] }),
   row({ flight_id: "13f6b4122494b9d7", title: "00000079", start_utc: "2026-11-28 00:00:00", start_source: "path",
         duration_s: 2093, armed_s: 1710, max_alt_m: 24.3, batt_min_v: 6.04, failsafes: 1, errors: 1 }),
   row({ flight_id: "bc2fdbba6ccfa48c", title: "Radio failsafe test", start_utc: "2026-11-21 11:36:55",
@@ -33,7 +33,7 @@ let flights: FlightRow[] = [
         batt_min_v: 5.97, failsafes: 1, errors: 2, track_preview: track(40, 36.72, -4.42, 0.0001, 0.6) }),
   row({ flight_id: "e74dc70a38e4f583", title: "First long-range loop", start_utc: "2026-11-20 11:43:42",
         start_source: "gps", duration_s: 962, armed_s: 894, distance_m: 1218, max_alt_m: 15.6, max_speed_ms: 9.4,
-        batt_min_v: 5.99, errors: 1, rating: 5, track_preview: track(180, 36.72, -4.42, 0.002, 2.3) }),
+        batt_min_v: 5.99, errors: 1, rating: 5, tags: ["long range"], track_preview: track(180, 36.72, -4.42, 0.002, 2.3) }),
   row({ flight_id: "95b2e8b06d1f09ac", title: "sample_px4_events", vehicle_id: "v7551f40f0700", vehicle: "PX4_SITL",
         start_utc: "2024-03-18 14:49:10", start_source: "gps", duration_s: 31, armed_s: 15, distance_m: 3,
         max_alt_m: 2.2, max_speed_ms: 0.1, batt_min_v: 15.76, dir: "flights/2024/95b2e8b06d1f09ac",
@@ -47,7 +47,8 @@ const notes: Record<string, string> = {
 
 function matches(f: FlightRow, filter: FlightFilter): boolean {
   const words = (filter.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const hay = [f.title, f.location, f.vehicle, notes[f.flight_id], f.flight_id].join(" ").toLowerCase();
+  const hay = [f.title, f.location, f.vehicle, notes[f.flight_id], f.flight_id, ...f.tags].join(" ").toLowerCase();
+  if (!(filter.tags ?? []).every((t) => f.tags.some((x) => x.toLowerCase() === t.toLowerCase()))) return false;
   if (!words.every((w) => hay.includes(w))) return false;
   if (filter.vehicle_id && f.vehicle_id !== filter.vehicle_id) return false;
   const day = f.start_utc?.slice(0, 10);
@@ -141,13 +142,19 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
         { vehicle_id: "v4c2f8da305a0", name: "MatekH743", kind: "copter", board: "MatekH743", frame: "QUAD/X", flights: 6 },
         { vehicle_id: "v7551f40f0700", name: "PX4_SITL", kind: "copter", board: "PX4_SITL", frame: "Quadrotor", flights: 1 },
       ];
+    case "tags_list": {
+      const counts = new Map<string, number>();
+      flights.forEach((f) => f.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
+      return [...counts].map(([tag, n]) => ({ tag, flights: n })).sort((a, b) => b.flights - a.flights);
+    }
     case "flight_get":
       return detail(find());
     case "events_list":
       return events(find()).filter((e) => e.severity >= Number(args.minSeverity ?? 0));
     case "flight_update": {
       const f = find();
-      const patch = args.patch as { title?: string; notes?: string; location?: string; rating?: number };
+      const patch = args.patch as { title?: string; notes?: string; location?: string; rating?: number; tags?: string[] };
+      if (patch.tags !== undefined) f.tags = [...patch.tags].sort((a, b) => a.localeCompare(b));
       if (patch.title !== undefined) f.title = patch.title.trim() || null;
       if (patch.location !== undefined) f.location = patch.location.trim() || null;
       if (patch.rating !== undefined) f.rating = patch.rating || null;

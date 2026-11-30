@@ -3,11 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, errorText, onEvent, onFilesDropped, pickLogs,
   type FlightFilter, type FlightRow, type FlightSort, type JobDone, type JobProgress, type LibraryInfo,
-  type SortKey, type VehicleRow,
+  type SortKey, type TagRow, type VehicleRow,
 } from "./api";
 import FlightPanel from "./FlightPanel";
-import { distance, duration, fixed, startText } from "./format";
-import { Badges, Stars, TrackThumb } from "./widgets";
+import { distance, duration, fixed, height, startText } from "./format";
+import { Badges, Stars, Tags, TrackThumb } from "./widgets";
 
 const PANEL_MIN = 340;
 const FLAGS = [
@@ -36,6 +36,22 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
   const [sort, setSort] = useState<FlightSort>({ by: "start", descending: true });
   const [flights, setFlights] = useState<FlightRow[] | null>(null);
   const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
+  const [tags, setTags] = useState<TagRow[]>([]);
+  const [cards, setCards] = useState(() => {
+    try {
+      return localStorage.getItem("zf.view") === "cards";
+    } catch {
+      return false;
+    }
+  });
+  const showCards = (on: boolean) => {
+    setCards(on);
+    try {
+      localStorage.setItem("zf.view", on ? "cards" : "table");
+    } catch {
+      // The choice then lasts until the app is closed.
+    }
+  };
   const [selected, setSelected] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [progress, setProgress] = useState<JobProgress | null>(null);
@@ -82,6 +98,7 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
       })
       .catch((err) => mine === request.current && setFailure(errorText(err)));
     api.vehicles().then(setVehicles).catch(() => {});
+    api.tags().then(setTags).catch(() => {});
   }, [filter, sort]);
 
   // Typing in the search box should not send a query per key.
@@ -121,6 +138,10 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
     const flags = filter.flags ?? [];
     set({ flags: flags.includes(flag) ? flags.filter((f) => f !== flag) : [...flags, flag] });
   };
+  const activeTags = filter.tags ?? [];
+  const addTag = (tag: string) => {
+    if (tag && !activeTags.some((t) => t.toLowerCase() === tag.toLowerCase())) set({ tags: [...activeTags, tag] });
+  };
   const sortBy = (by: SortKey) =>
     setSort((s) => (s.by === by ? { by, descending: !s.descending } : { by, descending: by !== "title" }));
   const filtered = Object.values(filter).some((v) => (Array.isArray(v) ? v.length > 0 : Boolean(v)));
@@ -144,8 +165,38 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
               {flag.label}
             </button>
           ))}
+          {tags.length > 0 && (
+            <select value="" onChange={(e) => addTag(e.target.value)} aria-label="Filter by tag">
+              <option value="">Tag…</option>
+              {tags.filter((t) => !activeTags.includes(t.tag)).map((t) => (
+                <option key={t.tag} value={t.tag}>{t.tag} ({t.flights})</option>
+              ))}
+            </select>
+          )}
+          {activeTags.map((tag) => (
+            <button key={tag} className="chip active" title="Stop filtering by this tag"
+              onClick={() => set({ tags: activeTags.filter((t) => t !== tag) })}>
+              {tag} ×
+            </button>
+          ))}
           {filtered && <button className="link" onClick={() => setFilter({})}>Clear</button>}
           <span className="spacer" />
+          <span className="segmented" role="group" aria-label="View">
+            <button className={cards ? "" : "active"} aria-pressed={!cards} onClick={() => showCards(false)}>Table</button>
+            <button className={cards ? "active" : ""} aria-pressed={cards} onClick={() => showCards(true)}>Cards</button>
+          </span>
+          {cards && (
+            <select value={`${sort.by}:${sort.descending}`} aria-label="Sort"
+              onChange={(e) => { const [by, d] = e.target.value.split(":"); setSort({ by: by as SortKey, descending: d === "true" }); }}>
+              <option value="start:true">Newest first</option>
+              <option value="start:false">Oldest first</option>
+              <option value="duration:true">Longest</option>
+              <option value="distance:true">Farthest</option>
+              <option value="max_alt:true">Highest</option>
+              <option value="title:false">Title</option>
+              <option value="imported:true">Last imported</option>
+            </select>
+          )}
           <button onClick={() => pickLogs(true).then(startImport)}>Import folder…</button>
           <button className="primary" onClick={() => pickLogs(false).then(startImport)}>Import logs…</button>
         </div>
@@ -157,6 +208,35 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
             <h2>No flights yet</h2>
             <p>Drop flight logs or a folder of them here, or use the buttons above.<br />
               ArduPilot <code>.bin</code> and PX4 <code>.ulg</code> logs are read.</p>
+          </div>
+        ) : cards ? (
+          <div className="table-wrap">
+            <div className="cards">
+              {(flights ?? []).map((f) => {
+                const start = startText(f);
+                return (
+                  <div key={f.flight_id} className={`card ${f.flight_id === selected ? "selected" : ""}`} role="button" tabIndex={0}
+                    onClick={() => setSelected(f.flight_id)}
+                    onKeyDown={(e) => e.key === "Enter" && setSelected(f.flight_id)}>
+                    <TrackThumb points={f.track_preview} size={236} wide />
+                    <div className="card-title">{f.title ?? "Untitled"} <Stars value={f.rating} /></div>
+                    <div className="muted small">
+                      {start.text}{start.estimated && <span title="Estimated: the log has no GPS time"> ~</span>}
+                      {f.vehicle && <> · {f.vehicle}</>}
+                    </div>
+                    {f.location && <div className="muted small">{f.location}</div>}
+                    <div className="card-stats">
+                      <span>{duration(f.duration_s)}</span>
+                      {f.distance_m != null && <span>{distance(f.distance_m)}</span>}
+                      {f.max_alt_m != null && <span>↑ {height(f.max_alt_m)}</span>}
+                      {f.batt_min_v != null && <span>{fixed(f.batt_min_v, 2, "V")}</span>}
+                    </div>
+                    <div className="card-foot"><Badges f={f} /><Tags tags={f.tags} onPick={addTag} /></div>
+                  </div>
+                );
+              })}
+            </div>
+            {flights && flights.length === 0 && <p className="muted center">No flight matches these filters.</p>}
           </div>
         ) : (
           <div className="table-wrap">
@@ -189,11 +269,12 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
                       <td className="title-cell">
                         <div>{f.title ?? "Untitled"} <Stars value={f.rating} /></div>
                         {f.location && <div className="muted small">{f.location}</div>}
+                        <Tags tags={f.tags} onPick={addTag} />
                       </td>
                       <td>{f.vehicle ?? "–"}</td>
                       <td className="num">{duration(f.duration_s)}</td>
                       <td className="num">{distance(f.distance_m)}</td>
-                      <td className="num">{fixed(f.max_alt_m, 1, "m")}</td>
+                      <td className="num">{height(f.max_alt_m)}</td>
                       <td className="num">{fixed(f.batt_min_v, 2, "V")}</td>
                       <td className="nowrap"><Badges f={f} compact /></td>
                     </tr>
@@ -258,7 +339,7 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
           }} />
       )}
       {selected && (
-        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
+        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} knownTags={tags.map((t) => t.tag)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
       )}
     </div>
   );

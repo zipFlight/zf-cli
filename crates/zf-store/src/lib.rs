@@ -20,7 +20,7 @@ pub use error::{Result, StoreError};
 pub use import::{ImportOptions, ImportOutcome};
 pub use query::{
     EventRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, LibraryInfo,
-    Overview, SortKey, VehicleRow,
+    Overview, SortKey, TagRow, VehicleRow,
 };
 pub use zf_model as model;
 

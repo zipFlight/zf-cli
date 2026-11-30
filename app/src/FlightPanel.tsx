@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from "react";
 import { api, errorText, type EventRow, type FlightDetail, type Overview } from "./api";
-import { bytes, clock, distance, duration, fixed, startText } from "./format";
-import { Badges, EditableText, OverviewPlot, Stars, TrackThumb } from "./widgets";
+import { bytes, clock, distance, duration, fixed, height, lengthIn, speed, speedIn, startText } from "./format";
+import { Badges, EditableText, OverviewPlot, Stars, TagEditor, TrackThumb } from "./widgets";
 
-const PLOTS = [
-  { signal: "alt_rel", title: "Height", unit: "m", digits: 1 },
-  { signal: "batt_v", title: "Battery", unit: "V", digits: 2 },
-  { signal: "throttle", title: "Throttle", unit: "", digits: 2 },
-  { signal: "speed", title: "Ground speed", unit: "m/s", digits: 1 },
-];
+type Plot = { signal: string; title: string; unit: string; digits: number; factor: number };
+/** The overview plots, in the units chosen in Settings. */
+function plotList(): Plot[] {
+  const [perMetre, lengthUnit] = lengthIn(1);
+  const [perMs, speedUnit] = speedIn(1);
+  return [
+    { signal: "alt_rel", title: "Height", unit: lengthUnit, digits: lengthUnit === "ft" ? 0 : 1, factor: perMetre },
+    { signal: "batt_v", title: "Battery", unit: "V", digits: 2, factor: 1 },
+    { signal: "throttle", title: "Throttle", unit: "", digits: 2, factor: 1 },
+    { signal: "speed", title: "Ground speed", unit: speedUnit, digits: 1, factor: perMs },
+  ];
+}
 
 const EVENT_ICON: Record<EventRow["kind"], string> = {
   mode: "◆", arm: "▶", disarm: "■", failsafe: "▲", error: "●", crash: "✖", message: "·", marker: "⚑",
 };
 
 /** Side panel for one flight: what the user wrote, what the log says, how it went. */
-export default function FlightPanel(props: { flightId: string; width: number; onClose: () => void; onChanged: () => void }) {
+export default function FlightPanel(props: {
+  flightId: string;
+  width: number;
+  knownTags: string[];
+  onClose: () => void;
+  onChanged: () => void;
+}) {
   const { flightId } = props;
   const [flight, setFlight] = useState<FlightDetail | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -25,6 +37,7 @@ export default function FlightPanel(props: { flightId: string; width: number; on
   const [allEvents, setAllEvents] = useState(false);
   const [cursor, setCursor] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const PLOTS = plotList();
 
   useEffect(() => {
     let current = true;
@@ -86,14 +99,15 @@ export default function FlightPanel(props: { flightId: string; width: number; on
         <Stars value={flight.rating} onChange={(rating) => save({ rating })} />
         <Badges f={flight} />
       </div>
+      <TagEditor tags={flight.tags} known={props.knownTags} onChange={(tags) => save({ tags })} />
       {failure && <p className="error">{failure}</p>}
 
       <dl className="stats">
         <div><dt>Log time</dt><dd>{duration(flight.duration_s)}</dd></div>
         <div><dt>Armed</dt><dd>{duration(flight.armed_s)}</dd></div>
         <div><dt>Distance</dt><dd>{distance(flight.distance_m)}</dd></div>
-        <div><dt>Max height</dt><dd>{fixed(flight.max_alt_m, 1, "m")}</dd></div>
-        <div><dt>Max speed</dt><dd>{fixed(flight.max_speed_ms, 1, "m/s")}</dd></div>
+        <div><dt>Max height</dt><dd>{height(flight.max_alt_m)}</dd></div>
+        <div><dt>Max speed</dt><dd>{speed(flight.max_speed_ms)}</dd></div>
         <div><dt>Battery low</dt><dd>{fixed(flight.batt_min_v, 2, "V")}</dd></div>
       </dl>
 
@@ -105,7 +119,7 @@ export default function FlightPanel(props: { flightId: string; width: number; on
         <section>
           {plots.map((p) => (
             <OverviewPlot key={p.signal} title={p.title} unit={p.unit} digits={p.digits} t={overview.t_s}
-              values={overview.signals[p.signal]} events={events} cursor={cursor} onCursor={setCursor} />
+              values={overview.signals[p.signal].map((v) => (v == null ? null : v * p.factor))} events={events} cursor={cursor} onCursor={setCursor} />
           ))}
         </section>
       )}

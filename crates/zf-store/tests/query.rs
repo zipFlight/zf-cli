@@ -53,6 +53,7 @@ fn library(root: &Path) -> (Library, Vec<String>) {
         notes: Some("Windy. Tested the new props.".into()),
         location: Some("Old quarry".into()),
         rating: Some(4),
+        tags: None,
     };
     assert!(lib.catalog().update_flight(&ids[2], &patch).unwrap());
     (lib, ids)
@@ -281,4 +282,125 @@ fn finds_logs_in_folders() {
     );
     // A file given by name is passed on as it is; the importer says what is wrong with it.
     assert_eq!(collect_logs(&[root.join("a/notes.txt")]).len(), 1);
+}
+
+#[test]
+fn tags_flights() {
+    let dir = scratch("tags");
+    let (mut lib, ids) = library(&dir.0);
+    let tag = |list: &[&str]| FlightPatch {
+        tags: Some(list.iter().map(|s| s.to_string()).collect()),
+        ..Default::default()
+    };
+    let cat = lib.catalog();
+    // Typed loosely: spaces, a repeat in other case, an empty one.
+    assert!(
+        cat.update_flight(&ids[0], &tag(&["  Long  range ", "FPV", "fpv", ""]))
+            .unwrap()
+    );
+    // The same tag in another spelling joins the existing one.
+    assert!(
+        cat.update_flight(&ids[1], &tag(&["fpv", "new battery"]))
+            .unwrap()
+    );
+    assert_eq!(
+        cat.flight_detail(&ids[0]).unwrap().unwrap().row.tags,
+        ["FPV", "Long range"]
+    );
+    assert_eq!(
+        cat.flight_detail(&ids[1]).unwrap().unwrap().row.tags,
+        ["FPV", "new battery"]
+    );
+    assert_eq!(
+        cat.flight_detail(&ids[2]).unwrap().unwrap().row.tags,
+        Vec::<String>::new()
+    );
+    let tags: Vec<(String, i64)> = cat
+        .tags()
+        .unwrap()
+        .into_iter()
+        .map(|t| (t.tag, t.flights))
+        .collect();
+    assert_eq!(
+        tags,
+        [
+            ("FPV".into(), 2),
+            ("Long range".into(), 1),
+            ("new battery".into(), 1)
+        ]
+    );
+
+    let by_title = FlightSort {
+        by: SortKey::Title,
+        descending: false,
+    };
+    let with = |list: &[&str]| FlightFilter {
+        tags: list.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    assert_eq!(titles(&lib, &with(&["fpv"]), by_title), ["alpha", "bravo"]);
+    assert_eq!(
+        titles(&lib, &with(&["FPV", "new battery"]), by_title),
+        ["bravo"]
+    );
+    assert_eq!(
+        titles(&lib, &with(&["racing"]), by_title),
+        Vec::<String>::new()
+    );
+    // The search box finds tags too.
+    let text = FlightFilter {
+        text: Some("long".into()),
+        ..Default::default()
+    };
+    assert_eq!(titles(&lib, &text, by_title), ["alpha"]);
+
+    // Importing a log again keeps what the user wrote about the flight.
+    let again = ImportOptions {
+        replace: true,
+        ..Default::default()
+    };
+    let path = dir.0.join("logs").join("charlie.ulg");
+    let tagged = FlightPatch {
+        tags: Some(vec!["keeper".into()]),
+        ..Default::default()
+    };
+    assert!(lib.catalog().update_flight(&ids[2], &tagged).unwrap());
+    lib.import_log(&path, &again, &CancelToken::new()).unwrap();
+    let kept = lib.catalog().flight_detail(&ids[2]).unwrap().unwrap();
+    assert_eq!(kept.row.title.as_deref(), Some("Evening at the Quarry"));
+    assert_eq!(kept.notes.as_deref(), Some("Windy. Tested the new props."));
+    assert_eq!(
+        (kept.row.rating, kept.row.tags),
+        (Some(4), vec!["keeper".to_string()])
+    );
+    assert!(lib.catalog().update_flight(&ids[2], &tag(&[])).unwrap());
+
+    // Other edits leave tags alone; an empty list clears them; unused tags disappear.
+    let rate = FlightPatch {
+        rating: Some(2),
+        ..Default::default()
+    };
+    assert!(lib.catalog().update_flight(&ids[0], &rate).unwrap());
+    assert_eq!(
+        lib.catalog()
+            .flight_detail(&ids[0])
+            .unwrap()
+            .unwrap()
+            .row
+            .tags
+            .len(),
+        2
+    );
+    assert!(lib.catalog().update_flight(&ids[0], &tag(&[])).unwrap());
+    let left: Vec<String> = lib
+        .catalog()
+        .tags()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.tag)
+        .collect();
+    assert_eq!(left, ["FPV", "new battery"]);
+    assert!(lib.remove_flight(&ids[1]).unwrap());
+    assert!(lib.catalog().tags().unwrap().is_empty());
+    assert!(!lib.catalog().update_flight("nope", &tag(&["x"])).unwrap());
 }

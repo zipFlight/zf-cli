@@ -227,3 +227,31 @@ textarea.editable.title { resize: none; overflow: hidden; line-height: 1.25; }
 .events .sev3 .icon, .events .crash .icon { color: var(--critical); }
 .events .sev2, .events .sev3 { font-weight: 600; }
 .events .message { color: var(--ink-2); }
+
+.tags { display: inline-flex; gap: 0.25rem; flex-wrap: wrap; vertical-align: middle; }
+.tag {
+  display: inline-flex; align-items: center; gap: 0.2rem;
+  font-size: 0.76rem; line-height: 1.5; padding: 0 0.45rem; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--page); color: var(--ink-2); white-space: nowrap;
+}
+button.tag:hover { border-color: var(--series); color: var(--ink); background: var(--page); }
+.title-cell .tags { display: flex; margin-top: 0.15rem; }
+.tag-editor { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; margin: 0.6rem 0 0.2rem; }
+.tag-editor .tag { font-size: 0.82rem; color: var(--ink); }
+.tag-editor .tag button { border: none; background: none; padding: 0 0.1rem; color: var(--ink-2); line-height: 1; }
+.tag-editor input { border-color: transparent; background: transparent; padding: 0.1rem 0.3rem; font-size: 0.82rem; min-width: 6rem; flex: 1; }
+.tag-editor input:hover { border-color: var(--line); }
+.tag-editor input:focus { border-color: var(--axis); background: var(--page); }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.8rem; }
+.card {
+  display: flex; flex-direction: column; gap: 0.2rem; padding: 0.6rem; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+}
+.card:hover { border-color: var(--axis); }
+.card.selected { border-color: var(--series); background: var(--selected); }
+.card .thumb { width: 100%; height: auto; margin-bottom: 0.3rem; }
+.card .thumb.empty { aspect-ratio: 2; width: 100% !important; height: auto !important; }
+.card-title { font-weight: 600; overflow-wrap: anywhere; }
+.card-stats { display: flex; flex-wrap: wrap; gap: 0.15rem 0.8rem; font-variant-numeric: tabular-nums; margin-top: 0.2rem; }
+.card-foot { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: auto; padding-top: 0.3rem; }

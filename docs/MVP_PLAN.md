@@ -57,8 +57,11 @@ guesses, not commitments. Total: about 14 weeks.
 | Library screen: table, track thumbnails, event badges, search, vehicle, date and flag filters, sort | Done |
 | Import from the app: files, folders, drag and drop; result summary with reasons for failures | Done |
 | Flight panel: title, rating, place, notes, statistics, track, overview plots with event ticks, event list, remove | Done |
-| Settings: library folder, copy or link | Done; units still to come |
-| Card view, tags, map of all tracks with bounding-box filter | Open |
+| Settings: library folder, copy or link, theme (system, light, dark), units (metric with m/s or km/h, imperial) | Done |
+| Tags: edit on the flight, shown in list and cards, filter and search by tag | Done |
+| Card view with sort menu; resizable flight panel | Done |
+| `--reimport` keeps title, notes, place, rating and tags | Done |
+| Map of all tracks with bounding-box filter | Open; needs a decision on the map tile source |
 | Types exported with `specta`; TanStack Query and Zustand | Not used so far: types are written by hand in `app/src/api.ts`, state is plain React. To revisit when the flight page (M3) adds the playback clock |
 
 ## M0 spikes

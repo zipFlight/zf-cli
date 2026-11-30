@@ -483,9 +483,9 @@ Types are defined once in Rust and exported to TypeScript with `specta` and `tau
 function per command that the screens call. The commands marked "built" below exist.)
 
 Built in M2: `app_info`, `library_open`, `library_info`, `flights_list` (filter `text`,
-`vehicle_id`, `date_from`, `date_to`, `flags`, `min_rating`; sort `by`, `descending`; no paging
-yet), `vehicles_list`, `flight_get`, `events_list` (`min_severity`), `flight_update` (title,
-notes, location, rating), `flight_delete`, `flight_overview` (canonical signals averaged into N
+`vehicle_id`, `date_from`, `date_to`, `flags`, `tags`, `min_rating`; sort `by`, `descending`; no paging
+yet), `vehicles_list`, `tags_list`, `flight_get`, `events_list` (`min_severity`), `flight_update` (title,
+notes, location, rating, tags as the complete new set), `flight_delete`, `flight_overview` (canonical signals averaged into N
 buckets over the flight, as JSON), `import_paths` (files or folders; options `link`, `date`,
 `reimport`), `job_cancel`. Events: `job://progress {job_id, done, total, current}`,
 `job://done {job_id, imported, already_there, dated, undated, failed[], cancelled, flight_ids}`,

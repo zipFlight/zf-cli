@@ -234,3 +234,53 @@ export function EditableText(props: {
     }} />
   );
 }
+
+/** A flight's tags as small labels. With `onPick`, each is a button (used to filter by it). */
+export function Tags({ tags, onPick }: { tags: string[]; onPick?: (tag: string) => void }) {
+  if (tags.length === 0) return null;
+  return (
+    <span className="tags">
+      {tags.map((tag) =>
+        onPick ? (
+          <button key={tag} className="tag" title={`Show flights tagged "${tag}"`}
+            onClick={(e) => { e.stopPropagation(); onPick(tag); }}>
+            {tag}
+          </button>
+        ) : (
+          <span key={tag} className="tag">{tag}</span>
+        ),
+      )}
+    </span>
+  );
+}
+
+/** Tags that can be removed and added. Enter or a comma adds; Backspace in the empty box removes the last. */
+export function TagEditor(props: { tags: string[]; known: string[]; onChange: (tags: string[]) => void }) {
+  const [draft, setDraft] = useState("");
+  const add = (text: string) => {
+    const typed = text.split(",").map((t) => t.trim().replace(/\s+/g, " ")).filter(Boolean);
+    const fresh = typed.filter((t) => !props.tags.some((x) => x.toLowerCase() === t.toLowerCase()));
+    if (fresh.length > 0) props.onChange([...props.tags, ...fresh]);
+    setDraft("");
+  };
+  const unused = props.known.filter((k) => !props.tags.some((t) => t.toLowerCase() === k.toLowerCase()));
+  return (
+    <div className="tag-editor">
+      {props.tags.map((tag) => (
+        <span key={tag} className="tag">
+          {tag}
+          <button aria-label={`Remove tag ${tag}`} title="Remove" onClick={() => props.onChange(props.tags.filter((t) => t !== tag))}>×</button>
+        </span>
+      ))}
+      <input value={draft} placeholder={props.tags.length ? "Add tag" : "Add tags, e.g. long range"} list="known-tags"
+        aria-label="Add tag" size={Math.max(8, draft.length + 1)}
+        onChange={(e) => (e.target.value.includes(",") ? add(e.target.value) : setDraft(e.target.value))}
+        onBlur={() => draft.trim() && add(draft)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); add(draft); }
+          if (e.key === "Backspace" && draft === "" && props.tags.length > 0) props.onChange(props.tags.slice(0, -1));
+        }} />
+      <datalist id="known-tags">{unused.map((k) => <option key={k} value={k} />)}</datalist>
+    </div>
+  );
+}

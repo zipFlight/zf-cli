@@ -22,6 +22,7 @@ use crate::catalog::{NewFlight, sql_ident, sql_string};
 use crate::dates::{StartSource, date_from_path, year_of_unix};
 use crate::error::{Result, StoreError};
 use crate::parquet_sink::{ParquetSink, SeriesInfo, TIME_COLUMN};
+use crate::query::FlightPatch;
 use crate::summary::{FlightStats, SummarySink};
 use crate::{FLIGHTS_DIR, Library, STAGING_DIR, canonical};
 
@@ -40,7 +41,7 @@ pub struct ImportOptions {
     /// importer looks for a date in the file's path.
     pub date_unix_us: Option<i64>,
     /// Import again a log that is already in the library, replacing what was stored for it.
-    /// Use after an upgrade that adds derived files. Notes and tags of the flight are lost.
+    /// Use after an upgrade that adds derived files. Title, notes, place, rating and tags are kept.
     pub replace: bool,
 }
 
@@ -79,11 +80,23 @@ impl Library {
                 .catalog
                 .flight_start(flight_id)?
                 .filter(|(_, s)| s == "user");
+            // What the user wrote about the flight is put back afterwards.
+            let edits = self.catalog.flight_detail(flight_id)?.map(|d| FlightPatch {
+                title: d.row.title,
+                notes: d.notes,
+                location: d.row.location,
+                rating: d.row.rating,
+                tags: Some(d.row.tags),
+            });
             self.remove_flight(flight_id)?;
             let mut options = options.clone();
             options.replace = false;
             options.date_unix_us = options.date_unix_us.or(kept.map(|(us, _)| us));
-            return self.import_log(path, &options, cancel);
+            let outcome = self.import_log(path, &options, cancel)?;
+            if let Some(edits) = edits {
+                self.catalog.update_flight(&outcome.flight_id, &edits)?;
+            }
+            return Ok(outcome);
         }
         if let Some(flight_id) = known {
             // The flight is there. If it has no date yet, or the user now gives one for a

@@ -39,7 +39,9 @@ export type FlightRow = {
   location: string | null;
   track_preview: [number, number][] | null;
   dir: string;
+  tags: string[];
 };
+export type TagRow = { tag: string; flights: number };
 export type FlightDetail = FlightRow & {
   notes: string | null;
   firmware: string | null;
@@ -77,11 +79,12 @@ export type FlightFilter = {
   date_from?: string;
   date_to?: string;
   flags?: string[];
+  tags?: string[];
   min_rating?: number;
 };
 export type SortKey = "start" | "title" | "duration" | "distance" | "max_alt" | "imported";
 export type FlightSort = { by: SortKey; descending: boolean };
-export type FlightPatch = { title?: string; notes?: string; location?: string; rating?: number };
+export type FlightPatch = { title?: string; notes?: string; location?: string; rating?: number; tags?: string[] };
 export type Overview = { t_s: number[]; signals: Record<string, (number | null)[]> };
 export type ImportOptions = { link?: boolean; date?: string; reimport?: boolean };
 export type JobProgress = { job_id: number; done: number; total: number; current: string | null };
@@ -120,6 +123,7 @@ export const api = {
   libraryOpen: (path: string) => call<LibraryInfo>("library_open", { path }),
   flights: (filter: FlightFilter, sort: FlightSort) => call<FlightRow[]>("flights_list", { filter, sort }),
   vehicles: () => call<VehicleRow[]>("vehicles_list"),
+  tags: () => call<TagRow[]>("tags_list"),
   flight: (flightId: string) => call<FlightDetail>("flight_get", { flightId }),
   events: (flightId: string, minSeverity = 0) => call<EventRow[]>("events_list", { flightId, minSeverity }),
   updateFlight: (flightId: string, patch: FlightPatch) =>

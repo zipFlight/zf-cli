@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText, inDesktopApp, pickFolder, type AppInfo, type LibraryInfo } from "./api";
-import { duration } from "./format";
+import { UNIT_CHOICES, currentUnits, duration, setUnits, type Units } from "./format";
 import Library from "./Library";
 import { applyTheme, storedTheme, type Theme } from "./theme";
 import VideoTest from "./VideoTest";
@@ -35,6 +35,11 @@ export default function App() {
   const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
   const [path, setPath] = useState("");
   const [theme, setTheme] = useState<Theme>(storedTheme);
+  const [units, setUnitsState] = useState<Units>(currentUnits);
+  const chooseUnits = (u: Units) => {
+    setUnits(u);
+    setUnitsState(u);
+  };
   const chooseTheme = (t: Theme) => {
     setTheme(t);
     applyTheme(t);
@@ -124,6 +129,10 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <h3>Units</h3>
+              <select value={units} onChange={(e) => chooseUnits(e.target.value as Units)} aria-label="Units">
+                {UNIT_CHOICES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
               <h3>Importing</h3>
               <label className="check">
                 <input type="checkbox" checked={copyLogs} onChange={(e) => setCopyLogs(e.target.checked)} />

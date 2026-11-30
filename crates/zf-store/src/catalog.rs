@@ -130,6 +130,11 @@ impl Catalog {
                 return Err(err.into());
             }
         }
+        // Tags only this flight carried are forgotten with it.
+        let _ = self.conn.execute(
+            "DELETE FROM tags WHERE tag NOT IN (SELECT tag FROM flight_tags)",
+            [],
+        );
         self.conn.execute_batch("COMMIT")?;
         Ok(Some(dir))
     }

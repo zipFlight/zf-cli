@@ -19,6 +19,20 @@ guesses, not commitments. Total: about 14 weeks.
 | M6 | Video export | 2 | MVP overlay preset exports at real time or faster; MCAP export |
 | M7 | Packaging and beta | 1 | AppImage and `.deb`; Windows MSI; ten outside testers importing their own flights |
 
+## M0 status (2026-11-30)
+
+| Item | Status |
+|---|---|
+| Workspace skeleton, `zf-*` crates, `zf` CLI | Done; `cargo test`, `clippy` and `fmt` pass |
+| Tauri app shell and React frontend | Written; frontend builds; **Tauri side not yet compiled** (no WebKitGTK on the build machine) |
+| AGPL `LICENSE`, `CONTRIBUTING.md`, `deny.toml` | Done; `cargo deny` not yet run |
+| CI workflow | Written as `ci/github-ci.yml`; move it to `.github/workflows/ci.yml` |
+| Spike 1: video in the Linux webview | Open: needs a desktop with a screen |
+| Spike 2: ffmpeg GPL build | Open |
+| Spike 3: log parser crates | Done: [decision 0003](decisions/0003-log-parsers.md) |
+| Spike 4: DuckDB over Parquet | Done: [decision 0004](decisions/0004-duckdb-parquet.md) |
+| Spike 5: overlay throughput | Done: [decision 0005](decisions/0005-overlay-rendering.md) |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.
@@ -38,9 +52,9 @@ Each spike ends with a short written decision in `docs/decisions/`.
 
 ### M1 Ingest and store
 - `zf-model`: types, time model, errors.
-- ArduPilot parser with scaling and resync on corrupt data.
-- PX4 parser with nested types.
-- Parquet sink, summary sink, canonical signal mapping tables.
+- ArduPilot parser (own code) with scaling, units and validated resync on corrupt data.
+- PX4 parser on the `px4-ulog` crate, with nested types.
+- Parquet sink with min/max levels for high-rate types, summary sink, canonical signal mapping tables.
 - Series index: `series`, `series_fields` with units, `series_instances`.
 - Event extraction with stable codes: modes, arm and disarm, failsafes, errors, crash, messages.
 - Library layout, DuckDB schema v1, migrations, staging and commit.

@@ -1,3 +1,11 @@
+# rust
+target/
+
+# node / frontend
+node_modules/
+app/dist/
+app/src-tauri/gen/
+
 # python / tooling
 __pycache__/
 *.pyc
@@ -7,3 +15,11 @@ __pycache__/
 
 # IDE
 .idea/
+.vscode/
+
+# local test data and spike output
+/spikes/data/
+*.mcap
+
+.nfs*
+

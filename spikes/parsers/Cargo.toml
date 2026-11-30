@@ -1,0 +1,12 @@
+[package]
+name = "spike-parsers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ardupilot-binlog = "0.2.0"
+rust_dataflash_parser = "0.2.1"
+px4-ulog = "0.6.1"
+yule_log = "0.4.0"

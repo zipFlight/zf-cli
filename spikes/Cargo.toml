@@ -1,0 +1,14 @@
+# M0 spikes: throwaway experiments, kept out of the main workspace so their
+# heavy dependencies do not slow down normal builds. See docs/decisions/.
+[workspace]
+resolver = "3"
+members = ["parsers", "store", "overlay"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[profile.release]
+debug = false

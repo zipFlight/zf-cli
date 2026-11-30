@@ -41,6 +41,7 @@ zipflight/
       telemetry/ATT.parquet
       telemetry/BAT.parquet
       telemetry/...                  # one file per message type
+      telemetry/IMU.l1.parquet       # min/max level for high-rate types (decision 0004)
       canonical/track.parquet        # 5 Hz lat, lon, alt, speed, heading
       canonical/signals.parquet      # 10 Hz merged canonical signals
       media/dvr.proxy.mp4            # 720p, H.264, 1 s keyframes
@@ -332,9 +333,12 @@ pub trait MessageSink {
 - **ArduPilot `.bin`.** Self-describing: `FMT` records define each message; `FMTU`, `UNIT`, `MULT`
   give units and scale. The parser memory-maps the file, scans for the `0xA3 0x95` header, and
   resynchronises on corrupt bytes. Scaled types (`c`, `C`, `e`, `E`, `L`) are converted to real units.
-  Evaluate the `ardupilot-binlog` crate first; otherwise the parser is about 400 lines.
+  This is our own parser (decision 0003): existing crates accept garbage after corrupt bytes and
+  allocate per message. A message is accepted only when another header follows it.
+  `ardupilot-binlog` and pymavlink serve as test oracles.
 - **PX4 `.ulg`.** Definitions section (formats, parameters, subscriptions) then data messages.
-  Nested types are flattened to `a.b` and arrays to `name[i]`.
+  Nested types are flattened to `a.b` and arrays to `name[i]`. Built on the `px4-ulog` crate
+  (decision 0003).
 - **Sinks.** `ParquetSink` buffers columns per message type and flushes row groups.
   `SummarySink` computes flight statistics, events and the canonical signals in the same pass.
   A `TeeSink` runs both.
@@ -389,6 +393,16 @@ FROM (
 )
 GROUP BY bucket ORDER BY bucket;
 ```
+
+Two additions from the M0 measurements (decision 0004):
+
+- **Min/max levels.** A 1 kHz series plotted over a whole 30-minute flight took 88 ms, above the
+  50 ms budget. For message types above about 200 Hz the importer also writes a reduced copy at
+  about 50 Hz (`telemetry/<TYPE>.l1.parquet`, min and max per bucket). Full-range plots read the
+  level (6 ms in the test); zoomed plots read the raw file.
+- **No per-frame SQL.** A single "value at time t" query took 8 ms. Replay and export load
+  `canonical/signals.parquet` into memory once per flight and interpolate in Rust; `signals_at`
+  reads from that cache.
 
 Other queries: flight list with filters and sort, flights inside a map bounding box, parameter diff
 between two configs, events for a flight, value of canonical signals at a time.

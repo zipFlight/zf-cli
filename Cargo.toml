@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app/src-tauri"]
+# The Tauri shell needs system WebKitGTK libraries. Plain `cargo build` and `cargo test`
+# cover the core crates only; build the app with `cargo build -p zipflight-app` or `npm run tauri dev`.
+default-members = ["crates/*"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "AGPL-3.0-or-later"
+repository = "https://zipflight.org"
+authors = ["ZipFlight contributors"]
+
+[workspace.dependencies]
+zf-model = { path = "crates/zf-model" }
+zf-ingest = { path = "crates/zf-ingest" }
+zf-store = { path = "crates/zf-store" }
+zf-sync = { path = "crates/zf-sync" }
+zf-media = { path = "crates/zf-media" }
+zf-render = { path = "crates/zf-render" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

@@ -1,0 +1,134 @@
+# ZipFlight MVP: Plan
+
+Status: draft 2, 2026-11-29
+Design references: [HLD.md](HLD.md), [LLD.md](LLD.md).
+
+Effort figures are estimates for one experienced developer working full time. They are planning
+guesses, not commitments. Total: about 14 weeks.
+
+## Milestones
+
+| # | Milestone | Weeks | Done when |
+|---|---|---|---|
+| M0 | Spikes and skeleton | 1.5 | Risks below are answered; workspace builds; CI runs |
+| M1 | Ingest and store | 3 | `zf-cli import` turns `.bin` and `.ulg` into a library that passes golden tests |
+| M2 | Library UI | 2 | Drag-and-drop import, flight list, filters, event badges and event filter, map of tracks, tags and notes |
+| M3 | Replay | 2.5 | Video, map marker and plots move together; plot presets; events list |
+| M4 | Sync | 1.5 | Audio and motion methods; confidence shown; manual lock |
+| M5 | Vehicles and configs | 1 | Vehicle profiles, config history, parameter diff between flights |
+| M6 | Video export | 2 | MVP overlay preset exports at real time or faster; MCAP export |
+| M7 | Packaging and beta | 1 | AppImage and `.deb`; Windows MSI; ten outside testers importing their own flights |
+
+## M0 spikes
+
+Each spike ends with a short written decision in `docs/decisions/`.
+
+1. **Video in the Linux webview.** Does WebKitGTK play the H.264 proxy smoothly with frame-accurate
+   seeking on Ubuntu, Fedora and Arch? If not: VP9 proxies or bundled codecs.
+2. **ffmpeg build.** The app is AGPL-3.0, so ffmpeg ships as a GPL build with x264 and x265.
+   Set up a reproducible build per platform and the source offer the GPL requires.
+3. **Log parser crates.** Try existing Rust crates for DataFlash and ULog against the sample logs.
+   Keep or write our own.
+4. **DuckDB over Parquet.** Measure the downsampling query on a 500 MB log; confirm the binary
+   response path from Rust to the webview.
+5. **Overlay throughput.** Draw the MVP layout with `tiny-skia` at 1080p and pipe to ffmpeg;
+   measure frames per second.
+
+## Work breakdown
+
+### M1 Ingest and store
+- `zf-model`: types, time model, errors.
+- ArduPilot parser with scaling and resync on corrupt data.
+- PX4 parser with nested types.
+- Parquet sink, summary sink, canonical signal mapping tables.
+- Series index: `series`, `series_fields` with units, `series_instances`.
+- Event extraction with stable codes: modes, arm and disarm, failsafes, errors, crash, messages.
+- Library layout, DuckDB schema v1, migrations, staging and commit.
+- `zf-cli import | list | verify`.
+- Golden tests against pymavlink and pyulog; synthetic generators.
+
+### M2 Library UI
+- Tauri app shell, typed IPC, job runner with progress and cancel.
+- Library screen: table and card views, filters, sort, text search.
+- Event badges on rows and cards (failsafe, error, crash, markers, needs sync); filter by event kind and severity.
+- Map with all tracks and bounding-box filter.
+- Flight edit: title, notes, location, rating, tags.
+- Settings: library path, units, copy or link.
+
+### M3 Replay
+- `zf-media`: probe, proxy, thumbnail.
+- Flight screen layout with resizable panes.
+- Playback clock; timeline with mode bands and event ticks; event list panel with seek on click.
+- Plot stack with presets, field picker, zoom and pan, `series_get` downsampling.
+- Map marker with heading; follow mode.
+- Flights without video.
+
+### M4 Sync
+- Audio envelope and motor reference; cross-correlation; confidence.
+- Motion method for silent DVR video.
+- Sync panel: accept, nudge, two-point lock.
+- Tests with known offsets.
+
+### M5 Vehicles and configs
+- Vehicle matching at import; merge and reassign.
+- Component sheet (import `vehicle_components.json` from ArduPilot Methodic Configurator).
+- Config history per vehicle; parameter diff view; export `.param`.
+
+### M6 Video export
+- Layout preset format and the six MVP widgets.
+- Frame renderer and ffmpeg pipeline; encoder selection; progress and cancel.
+- Privacy option.
+- MCAP export (port of `tools/ap2mcap.py`).
+
+### M7 Packaging and beta
+- Installers, sidecar binaries, first-run library setup.
+- AGPL licence files, third-party notices, ffmpeg source link, contributor agreement, licence check in CI.
+- Sample flight bundled for a first look.
+- Diagnostics export; feedback link.
+- Beta round and fixes.
+
+## Acceptance criteria for the MVP
+
+1. A new user installs the app, drops a `.bin` and an `.mp4`, and sees a synced replay in under
+   60 seconds for a 10-minute flight.
+2. Everything works with the network cable unplugged.
+3. Importing the same files twice creates nothing new.
+4. Parsed values match pymavlink and pyulog on the test corpus.
+5. Auto-sync is within 200 ms on at least 80% of the test pairs, and never reports high confidence
+   when it is more than 1 s off.
+6. A 1080p export with the default overlay runs at real time or faster on a mid-range laptop.
+7. The library folder can be read with the DuckDB CLI and any Parquet tool.
+8. A flight with a battery failsafe shows a failsafe badge in the library and is returned by the
+   failsafe filter; clicking the event on the timeline seeks the video to that moment.
+
+## Test data needed
+
+- 10 or more real ArduPilot copter logs with matching video, including the BFQ quad.
+- 5 or more PX4 logs (public Flight Review logs are CC-BY).
+- Videos with and without audio, from goggles DVR and an on-board camera.
+- One log with corruption and one with several arm cycles.
+
+## Decisions made
+
+| Decision | Outcome | Date |
+|---|---|---|
+| Product name | ZipFlight | 2026-11-29 |
+| App licence | AGPL-3.0-or-later, free desktop app; paid features only in the cloud | 2026-11-29 |
+| ffmpeg | GPL build with x264 and x265, shipped as a sidecar | 2026-11-29 |
+
+Still to check for the name: trademark and domain availability.
+
+## Decisions to make before M1
+
+| Decision | Options | Needed by |
+|---|---|---|
+| Repository name | Keep `ap2mcap`, or rename to `zipflight` | M0 |
+| Copy or link originals by default | Copy (safe) or link (saves disk) | M1 |
+| Library on NFS | Support, warn, or block | M1 |
+| First non-Linux platform | Windows or macOS | M7 |
+
+## After the MVP
+
+Kept out of scope on purpose, in likely order: live recorder beside the pilot's ground station,
+Betaflight and INAV import, full video studio, local MCP server with rule-based health checks,
+cloud flight pages, Android shell, learned simulation.

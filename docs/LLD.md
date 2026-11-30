@@ -1,0 +1,490 @@
+# ZipFlight MVP: Low-Level Design
+
+Status: draft 2, 2026-11-29
+Read [HLD.md](HLD.md) first. Names such as `zf-store` refer to components defined there.
+
+## 1. Repository layout
+
+```
+ap2mcap/
+  Cargo.toml                 # workspace
+  crates/
+    zf-model/                # types, canonical signals, errors
+    zf-ingest/               # ardupilot.rs, px4.rs, mapping/
+    zf-store/                # layout.rs, schema/, parquet.rs, query.rs
+    zf-sync/                 # audio.rs, xcorr.rs
+    zf-media/                # ffprobe.rs, proxy.rs, encode.rs
+    zf-render/               # widgets/, layout.rs, frame.rs
+    zf-cli/                  # import, list, export, verify
+  app/
+    src-tauri/               # tauri.conf.json, capabilities/, src/commands/*.rs, src/jobs.rs
+    src/                     # React app: routes/, components/, state/, ipc/
+  tools/
+    ap2mcap.py               # existing converter, kept as reference and test oracle
+  tests/
+    data/                    # small sample logs and videos
+    make_synthetic.py        # existing generator
+  docs/
+```
+
+## 2. Library folder layout
+
+```
+<library>/
+  catalog.duckdb
+  library.json                       # library id, schema version, created by
+  flights/
+    <yyyy>/<flight_id>/
+      source/00000042.BIN            # original, read-only
+      source/dvr.mp4                 # copied, or a reference when "link, don't copy" is on
+      telemetry/ATT.parquet
+      telemetry/BAT.parquet
+      telemetry/...                  # one file per message type
+      canonical/track.parquet        # 5 Hz lat, lon, alt, speed, heading
+      canonical/signals.parquet      # 10 Hz merged canonical signals
+      media/dvr.proxy.mp4            # 720p, H.264, 1 s keyframes
+      media/dvr.thumb.jpg
+      media/dvr.audio.wav            # 8 kHz mono, used by sync, deletable
+      params.param                   # parameter snapshot as text
+  vehicles/<vehicle_id>/             # photos, vehicle_components.json
+  cache/tiles/                       # optional map tiles
+  staging/                           # in-flight imports, cleared at start-up
+```
+
+`flight_id` is a ULID. Paths stored in the catalog are relative to the library root.
+
+## 3. Catalog schema (DuckDB)
+
+```sql
+CREATE TABLE schema_version (version INTEGER, applied_at TIMESTAMP);
+
+CREATE TABLE vehicles (
+  vehicle_id   VARCHAR PRIMARY KEY,
+  name         VARCHAR NOT NULL,
+  kind         VARCHAR,               -- copter, plane, rover, vtol
+  board_uid    VARCHAR,               -- from the log, used for matching
+  components   JSON,                  -- vehicle_components.json content
+  notes        VARCHAR,
+  created_at   TIMESTAMP
+);
+
+CREATE TABLE configs (                -- one per distinct parameter set
+  config_id    VARCHAR PRIMARY KEY,   -- hash of sorted name=value pairs
+  vehicle_id   VARCHAR REFERENCES vehicles,
+  firmware     VARCHAR,               -- "ArduCopter V4.6.3 (abcdef12)"
+  autopilot    VARCHAR,               -- ardupilot | px4
+  board        VARCHAR,
+  first_seen   TIMESTAMP
+);
+
+CREATE TABLE config_params (
+  config_id    VARCHAR REFERENCES configs,
+  name         VARCHAR,
+  value        DOUBLE,
+  PRIMARY KEY (config_id, name)
+);
+
+CREATE TABLE flights (
+  flight_id    VARCHAR PRIMARY KEY,
+  vehicle_id   VARCHAR REFERENCES vehicles,
+  config_id    VARCHAR REFERENCES configs,
+  title        VARCHAR,
+  start_utc    TIMESTAMP,             -- null when the log has no GPS time
+  utc_offset_us BIGINT,               -- t_us + offset = UTC microseconds
+  duration_s   DOUBLE,
+  armed_s      DOUBLE,
+  distance_m   DOUBLE,
+  max_alt_m    DOUBLE,
+  max_speed_ms DOUBLE,
+  batt_used_mah DOUBLE,
+  batt_min_v   DOUBLE,
+  home_lat     DOUBLE, home_lon DOUBLE,
+  bbox         DOUBLE[4],             -- min_lon, min_lat, max_lon, max_lat
+  track_simplified BLOB,              -- encoded polyline for list and map previews
+  location     VARCHAR,               -- user text
+  notes        VARCHAR,
+  rating       TINYINT,
+  dir          VARCHAR NOT NULL,      -- relative flight directory
+  imported_at  TIMESTAMP
+);
+
+CREATE TABLE files (
+  file_id      VARCHAR PRIMARY KEY,   -- BLAKE3 of content
+  flight_id    VARCHAR REFERENCES flights,
+  role         VARCHAR,               -- log | video | attachment
+  rel_path     VARCHAR,
+  orig_name    VARCHAR,
+  bytes        BIGINT,
+  linked       BOOLEAN                -- true when not copied into the library
+);
+
+CREATE TABLE videos (
+  file_id      VARCHAR PRIMARY KEY REFERENCES files,
+  duration_s   DOUBLE, width INTEGER, height INTEGER, fps DOUBLE, codec VARCHAR,
+  has_audio    BOOLEAN,
+  offset_us    BIGINT,                -- video t=0 on the flight timeline
+  drift_ppm    DOUBLE DEFAULT 0,
+  sync_method  VARCHAR,               -- audio | motion | metadata | manual
+  sync_conf    DOUBLE,                -- 0..1
+  proxy_path   VARCHAR, thumb_path VARCHAR
+);
+
+CREATE TABLE series (                 -- one row per telemetry Parquet file
+  flight_id    VARCHAR REFERENCES flights,
+  msg_type     VARCHAR,               -- ATT, BAT, vehicle_attitude, ...
+  row_count    BIGINT,                -- messages of this type in the log
+  rate_hz      DOUBLE,                -- row_count / duration / number of instances
+  rel_path     VARCHAR,
+  PRIMARY KEY (flight_id, msg_type)
+);
+
+CREATE TABLE series_fields (          -- one row per column of that file
+  flight_id    VARCHAR,
+  msg_type     VARCHAR,
+  field        VARCHAR,               -- Volt, Curr, GyrX, ...
+  ordinal      SMALLINT,              -- column order in the log
+  dtype        VARCHAR,               -- f32, f64, i32, u16, string, ...
+  unit         VARCHAR,               -- V, A, deg/s, m; null when unknown
+  PRIMARY KEY (flight_id, msg_type, field)
+);
+
+CREATE TABLE series_instances (       -- only for multi-instance messages
+  flight_id    VARCHAR,
+  msg_type     VARCHAR,
+  inst         SMALLINT,              -- battery 0/1, IMU 0/1/2, motor 0..7
+  row_count    BIGINT,
+  PRIMARY KEY (flight_id, msg_type, inst)
+);
+
+CREATE TABLE events (
+  event_id     BIGINT PRIMARY KEY,
+  flight_id    VARCHAR REFERENCES flights,
+  t_us         BIGINT,
+  kind         VARCHAR,               -- mode | arm | disarm | failsafe | error | crash | message | marker
+  severity     TINYINT,               -- 0 info, 1 notice, 2 warning, 3 error
+  code         VARCHAR,               -- stable id: failsafe.battery, ekf.variance, mode.rtl
+  text         VARCHAR,
+  user_made    BOOLEAN DEFAULT FALSE  -- markers and comments
+);
+CREATE INDEX events_by_kind ON events (kind, severity);
+
+CREATE VIEW flight_badges AS
+SELECT flight_id,
+       count(*) FILTER (WHERE severity = 2)  AS warnings,
+       count(*) FILTER (WHERE severity >= 3) AS errors,
+       count(*) FILTER (WHERE user_made)     AS markers,
+       list(DISTINCT kind) FILTER (WHERE kind IN ('failsafe', 'error', 'crash')) AS badge_kinds
+FROM events
+GROUP BY flight_id;
+
+CREATE TABLE tags (tag VARCHAR PRIMARY KEY, color VARCHAR);
+CREATE TABLE flight_tags (flight_id VARCHAR, tag VARCHAR, PRIMARY KEY (flight_id, tag));
+
+CREATE TABLE jobs (
+  job_id VARCHAR PRIMARY KEY, kind VARCHAR, state VARCHAR, progress DOUBLE,
+  payload JSON, error JSON, created_at TIMESTAMP, finished_at TIMESTAMP
+);
+```
+
+Search uses plain SQL over `flights`, `events` and `flight_tags`. Full-text search over notes can use
+the DuckDB `fts` extension later.
+
+### 3.1 Series index: example
+
+The three `series*` tables are a table of contents for the telemetry files, so the app knows what a
+flight contains without opening any Parquet file. They are a cache of facts that the Parquet
+footers also hold, and can be rebuilt with `zf-cli verify --reindex`.
+
+For one 10-minute flight with one battery and two IMUs:
+
+`series`
+
+| msg_type | row_count | rate_hz | rel_path |
+|---|---|---|---|
+| `BAT` | 6000 | 10 | `telemetry/BAT.parquet` |
+| `IMU` | 60000 | 50 | `telemetry/IMU.parquet` |
+
+`series_fields`
+
+| msg_type | field | ordinal | dtype | unit |
+|---|---|---|---|---|
+| `BAT` | `Volt` | 1 | f32 | V |
+| `BAT` | `Curr` | 2 | f32 | A |
+| `BAT` | `CurrTot` | 3 | f32 | mAh |
+| `IMU` | `GyrX` | 1 | f32 | rad/s |
+| `IMU` | `AccZ` | 6 | f32 | m/s/s |
+
+`series_instances`
+
+| msg_type | inst | row_count |
+|---|---|---|
+| `IMU` | 0 | 30000 |
+| `IMU` | 1 | 30000 |
+
+`BAT` has a single instance, so it has no `series_instances` rows.
+
+Uses:
+
+- the plot field picker lists message types and fields with units;
+- an instance selector appears only when `series_instances` has rows for that message;
+- `row_count` decides between raw points and min/max buckets;
+- cross-flight search, for example flights that logged ESC telemetry:
+  `SELECT DISTINCT flight_id FROM series WHERE msg_type = 'ESC'`.
+
+Units come from the log itself: `FMTU` and `UNIT` records in ArduPilot, field metadata in PX4.
+
+### 3.2 Events, badges and filters
+
+An event is something that happens at one moment. `zf-ingest` extracts events in the same pass as
+the telemetry, using mapping tables in `zf-ingest/mapping/events_*.toml`:
+
+| Source | kind | severity | Example code |
+|---|---|---|---|
+| ArduPilot `MODE`, PX4 `vehicle_status.nav_state` | mode | info | `mode.loiter` |
+| ArduPilot `EV` arm and disarm, PX4 arming state | arm, disarm | info | `arm`, `disarm` |
+| ArduPilot `ERR` failsafe subsystems, PX4 failsafe flags | failsafe | warning | `failsafe.battery`, `failsafe.radio` |
+| ArduPilot `ERR` other subsystems | error | error | `ekf.variance`, `gps.glitch` |
+| ArduPilot crash check | crash | error | `crash` |
+| ArduPilot `MSG`, PX4 logged messages | message | by log level | none |
+| User | marker | info | none |
+
+Example rows for one flight:
+
+| t_us | kind | severity | code | text |
+|---|---|---|---|---|
+| 12400000 | arm | 0 | `arm` | Armed |
+| 14000000 | mode | 0 | `mode.loiter` | Loiter |
+| 301700000 | failsafe | 2 | `failsafe.battery` | Battery failsafe |
+| 302100000 | mode | 0 | `mode.rtl` | RTL |
+| 188000000 | marker | 0 | | Nice pass over the ridge |
+| 355900000 | disarm | 0 | `disarm` | Disarmed |
+
+Where events are used in the MVP:
+
+| Feature | How |
+|---|---|
+| Library badges | Each flight row and card shows icons from `flight_badges`: failsafe, error, crash, and a marker count. "Needs sync" and "no video" badges come from `videos`. |
+| Library filter | Filter chips for event kind and minimum severity (see the query below). |
+| Timeline | Mode events draw coloured bands; other events draw ticks. Clicking one seeks the video. |
+| Event list | Side panel on the flight screen, filterable by kind. |
+| Statistics | `armed_s` is the sum of arm-to-disarm intervals. |
+| Video export | Events at warning level or above, mode changes and markers become captions. |
+| Notes | A marker attaches a comment to a moment. |
+
+Library filter query:
+
+```sql
+SELECT f.*, b.warnings, b.errors, b.markers, b.badge_kinds
+FROM flights f
+LEFT JOIN flight_badges b USING (flight_id)
+WHERE ($kinds IS NULL OR EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.flight_id = f.flight_id
+          AND list_contains($kinds, e.kind)
+          AND e.severity >= $min_severity))
+ORDER BY f.start_utc DESC;
+```
+
+Later phases add to the same table: rule-based health checks write events such as
+`vibration.high`, and YouTube chapters are generated from mode events.
+
+## 4. Telemetry files
+
+- One Parquet file per message type, zstd level 3, row groups of about 64k rows.
+- Columns: `t_us BIGINT` first, `inst SMALLINT` when the message is multi-instance, then the
+  message fields with their native types. Strings stay strings.
+- `canonical/signals.parquet` holds firmware-neutral signals at 10 Hz for the list view, overlays
+  and later AI use:
+
+| Signal | ArduPilot source | PX4 source |
+|---|---|---|
+| `roll, pitch, yaw` (deg) | `ATT` | `vehicle_attitude` (quaternion to Euler) |
+| `lat, lon, alt_msl` | `GPS` (or `POS`) | `vehicle_gps_position` |
+| `alt_rel` | `POS.RelHomeAlt` | `vehicle_local_position.z` |
+| `speed` | `GPS.Spd` | `vehicle_local_position` vx, vy |
+| `batt_v, batt_a, batt_mah` | `BAT` | `battery_status` |
+| `throttle` | `CTUN.ThO` | `actuator_controls` or thrust setpoint |
+| `motor[1..8]` | `RCOU.C1..C8` | `actuator_outputs` |
+| `rpm[1..8]` | `ESC.RPM` | `esc_status` |
+| `vibe_x, vibe_y, vibe_z` | `VIBE` | derived from `sensor_combined` |
+| `mode` | `MODE` | `vehicle_status.nav_state` |
+| `rc_roll, rc_pitch, rc_thr, rc_yaw` | `RCIN` | `input_rc` |
+
+Mapping tables live in `zf-ingest/mapping/*.toml` so new firmware versions need no code change.
+
+## 5. Ingest
+
+```rust
+pub trait LogSource {
+    fn probe(path: &Path) -> Option<LogKind> where Self: Sized;
+    fn read(&mut self, sink: &mut dyn MessageSink, cancel: &CancelToken) -> Result<LogSummary>;
+}
+
+pub trait MessageSink {
+    fn schema(&mut self, msg: &MsgSchema) -> Result<()>;          // name, fields, types, units
+    fn message(&mut self, msg_id: u16, t_us: i64, inst: Option<u8>, values: &[Value]) -> Result<()>;
+    fn param(&mut self, name: &str, value: f64) -> Result<()>;
+    fn text(&mut self, t_us: i64, severity: u8, text: &str) -> Result<()>;
+}
+```
+
+- **ArduPilot `.bin`.** Self-describing: `FMT` records define each message; `FMTU`, `UNIT`, `MULT`
+  give units and scale. The parser memory-maps the file, scans for the `0xA3 0x95` header, and
+  resynchronises on corrupt bytes. Scaled types (`c`, `C`, `e`, `E`, `L`) are converted to real units.
+  Evaluate the `ardupilot-binlog` crate first; otherwise the parser is about 400 lines.
+- **PX4 `.ulg`.** Definitions section (formats, parameters, subscriptions) then data messages.
+  Nested types are flattened to `a.b` and arrays to `name[i]`.
+- **Sinks.** `ParquetSink` buffers columns per message type and flushes row groups.
+  `SummarySink` computes flight statistics, events and the canonical signals in the same pass.
+  A `TeeSink` runs both.
+- **Flight splitting.** One log is one flight in the MVP. Logs with several arm cycles get arm and
+  disarm events, not separate flights.
+- **Vehicle matching.** Board UID from the log's banner message; otherwise frame class and type
+  parameters; otherwise the user picks.
+
+Import steps and their failure behaviour:
+
+| Step | Output | On failure |
+|---|---|---|
+| Hash and deduplicate | `file_id` | Skip the file, report "already imported" |
+| Parse to staging | Parquet, summary | Delete staging directory, mark job failed |
+| Probe video | `videos` row draft | Import the flight without that video |
+| Proxy and thumbnail | media files | Keep the flight; replay falls back to the original |
+| Sync | `offset_us`, confidence | Offset 0, method `manual`, flag "needs sync" |
+| Commit | rename staging, one catalog transaction | Roll back, delete the directory |
+
+## 6. Video sync (`zf-sync`)
+
+Goal: find `offset_us` such that `t_flight = t_video + offset_us`.
+
+1. **Audio method** (camera on the airframe).
+   - Extract 8 kHz mono audio. Compute a 50 Hz envelope of energy in the 100 to 2000 Hz band.
+   - Build the reference from the log at 50 Hz: mean of motor outputs, or mean ESC RPM when present.
+   - Remove the mean, normalise, and cross-correlate over lags of plus or minus the log duration.
+   - Confidence = 1 - (second peak / first peak), with peaks at least 2 s apart.
+2. **Motion method** (no audio, typical for goggles DVR).
+   - Decode the proxy at 10 fps, compute mean absolute frame difference.
+   - Reference: gyro magnitude from the log at 10 Hz. Cross-correlate as above.
+3. **Metadata method.** Use the video's `creation_time` against the flight's UTC start when both exist.
+   Camera clocks are unreliable, so this only seeds the search window.
+4. **Manual.** The UI lets the user scrub video and plot independently, then lock them.
+   A two-point lock also sets `drift_ppm`.
+
+Auto results below confidence 0.5 are shown as "check sync".
+
+## 7. Queries (`zf-store::query`)
+
+Plot data is downsampled in SQL so the frontend never receives more than about two points per pixel:
+
+```sql
+SELECT bucket,
+       min(t_us) AS t0, min(v) AS vmin, max(v) AS vmax,
+       arg_min(v, t_us) AS vfirst, arg_max(v, t_us) AS vlast
+FROM (
+  SELECT t_us, "Volt" AS v,
+         floor((t_us - $t_start) * $buckets / ($t_end - $t_start)) AS bucket
+  FROM read_parquet($path)
+  WHERE t_us BETWEEN $t_start AND $t_end AND inst = $inst
+)
+GROUP BY bucket ORDER BY bucket;
+```
+
+Other queries: flight list with filters and sort, flights inside a map bounding box, parameter diff
+between two configs, events for a flight, value of canonical signals at a time.
+
+## 8. IPC contract (Tauri commands)
+
+Types are defined once in Rust and exported to TypeScript with `specta` and `tauri-specta`.
+
+| Command | Arguments | Returns |
+|---|---|---|
+| `library_open` | `path` | `LibraryInfo` |
+| `import_paths` | `paths[]`, `options {copy, vehicle_id?}` | `job_id` |
+| `job_cancel` | `job_id` | none |
+| `flights_list` | `filter {text, tags, vehicle, date_from, date_to, bbox, event_kinds, min_severity, has_video}`, `sort`, `page` | `FlightSummary[]` with badges, `total` |
+| `flight_get` | `flight_id` | `FlightDetail` (videos, series index with fields and instances, config) |
+| `events_list` | `flight_id`, `kinds?`, `min_severity?` | `Event[]` |
+| `flight_update` | `flight_id`, `patch {title, notes, location, rating, tags, vehicle_id}` | `FlightDetail` |
+| `flight_delete` | `flight_id`, `keep_files` | none |
+| `series_get` | `flight_id`, `msg_type`, `field`, `inst?`, `t_start`, `t_end`, `buckets` | `SeriesChunk` (binary) |
+| `track_get` | `flight_id` | `TrackPoints` (binary) |
+| `signals_at` | `flight_id`, `t_us` | `SignalSnapshot` |
+| `event_add` / `event_delete` | marker fields | `Event` |
+| `video_set_sync` | `file_id`, `offset_us`, `drift_ppm?` | `Video` |
+| `video_resync` | `file_id`, `method` | `job_id` |
+| `vehicles_list` / `vehicle_upsert` | fields | `Vehicle[]` / `Vehicle` |
+| `config_diff` | `config_a`, `config_b` | `ParamDiff[]` |
+| `export_video` | `flight_id`, `file_id`, `range`, `layout`, `quality`, `out_path` | `job_id` |
+| `export_mcap` | `flight_id`, `out_path` | `job_id` |
+
+Events from backend to frontend: `job://progress {job_id, stage, fraction, message}`,
+`job://done {job_id, result}`, `job://failed {job_id, error}`, `library://changed {flight_ids}`.
+
+Large numeric payloads (`series_get`, `track_get`) return raw little-endian `Float64Array` buffers
+through Tauri's binary response path, not JSON. Video files are served to the webview through the
+asset protocol, scoped to the library root.
+
+## 9. Frontend
+
+| Screen | Content |
+|---|---|
+| Library | Flight table or cards with event badges, filter bar including event kind and severity, map of all tracks, drop zone, job tray |
+| Flight | Video player, map with track and marker, plot stack, timeline with mode bands and event ticks, event list, notes, sync control |
+| Vehicles | Vehicle list, component sheet, config history, parameter diff |
+| Settings | Library path, units, copy-or-link default, ffmpeg path, tile source |
+
+- State: TanStack Query for server data, Zustand for the playback clock and UI state.
+- Playback clock: `t_us = video.currentTime * 1e6 * (1 + drift_ppm / 1e6) + offset_us`. A
+  `requestVideoFrameCallback` loop updates the marker and cursors; plots only redraw their cursor line.
+- Plot presets: Attitude, Battery, Vibration, Motors, Altitude and speed, RC input. A field picker
+  adds any raw series, listed from `series_fields` with units.
+- Units are converted in the frontend from SI.
+
+## 10. Video export (`zf-render` and `zf-media`)
+
+```
+signals.parquet --> frame state at output fps --> tiny-skia RGBA frames --+
+                                                                          | stdin (rawvideo)
+source video ---------------------------------------------> ffmpeg -filter_complex overlay --> output.mp4
+```
+
+- Layout presets are JSON: a list of widgets with anchor, size and options. MVP widgets: mini-map
+  (track, position, heading), altitude, speed, battery (volts, amps, mAh), flight mode, captions.
+- The mini-map draws the track on a plain background by default. Cached tiles are used when present.
+- Overlay frames are drawn at the output resolution; widgets cache static layers and redraw only
+  what changes.
+- Encoder choice at run time: hardware encoder if ffmpeg reports one (VAAPI, NVENC, VideoToolbox),
+  else the software encoder of the bundled build. Audio is copied from the source.
+- A privacy option replaces coordinates with a track-relative view and hides the home point.
+- Expected speed: at least real time for 1080p on a recent laptop.
+
+## 11. Configuration, errors, logging
+
+- App config: `~/.config/zipflight/config.toml` (library path, units, ffmpeg path, last window state).
+- Errors: `thiserror` enums per crate, wrapped in `AppError {code, message, detail}`. Codes are stable
+  strings such as `ingest.unsupported_format`, `store.locked`, `media.ffmpeg_missing`.
+- Logs: `tracing` with a daily rotating file; a "Copy diagnostics" button collects version, OS and the
+  last log lines.
+
+## 12. Testing
+
+| Level | What | How |
+|---|---|---|
+| Parser correctness | Rust output equals pymavlink and pyulog output | Golden tests: `tools/` scripts dump reference values, tests compare every field |
+| Synthetic data | Known tracks, offsets and events | `tests/make_synthetic.py`, extended with PX4 and an audio track |
+| Sync | Recovers a known offset within 100 ms | Synthetic video with motor tone; a small set of real flight pairs |
+| Store | Migrations, idempotent import, rollback | Temp libraries; import twice; kill mid-import |
+| Queries | Downsampling keeps extremes | Property tests against naive computation |
+| IPC | Commands and types | Rust integration tests on the command layer without a window |
+| End to end | Import, replay, export | WebDriver via `tauri-driver` on Linux CI |
+| Performance | Import and query budgets | Criterion benchmarks on a 500 MB log, tracked in CI |
+
+Budgets: import at least 10 MB/s of log; `series_get` under 50 ms for 2,000 buckets; flight list
+under 100 ms for 5,000 flights.
+
+## 13. Packaging
+
+- Linux: AppImage and `.deb`. Windows: MSI. macOS: signed DMG (later).
+- ffmpeg and ffprobe ship as Tauri sidecars, with a setting to use the system binaries instead.
+- CI: GitHub Actions matrix; `cargo fmt`, `clippy`, tests, benchmarks on Linux; release builds on tags.
+- Auto-update is out of scope for the MVP.

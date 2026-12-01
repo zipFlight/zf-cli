@@ -260,6 +260,21 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       const from = Math.max(0, r.from_s);
       const to = Math.min(f.duration_s, r.to_s);
       const rate = r.msg_type === "IMU" ? 25 : 10;
+      const path = f.track_preview;
+      const onTrack = r.msg_type === "Signals" && ["lat", "lon", "yaw"].includes(r.field) && path;
+      // Where the craft is along the preview track at a time, and which way that track runs there.
+      const along = (t: number) => {
+        const at = (Math.max(0, Math.min(f.duration_s, t)) / Math.max(f.duration_s, 1)) * (path!.length - 1);
+        const i = Math.min(Math.floor(at), path!.length - 2);
+        const [a, b] = [path![i], path![i + 1]];
+        if (r.field === "yaw") {
+          const bearing = (Math.atan2((b[1] - a[1]) * Math.cos((a[0] * Math.PI) / 180), b[0] - a[0]) * 180) / Math.PI;
+          return (bearing + 360) % 360;
+        }
+        const k = r.field === "lat" ? 0 : 1;
+        return a[k] + (b[k] - a[k]) * (at - i);
+      };
+      if (r.msg_type === "Signals" && ["lat", "lon", "speed"].includes(r.field) && !path) return { t_s: [], min: [], max: [], samples: 0 };
       const samples = Math.max(0, Math.floor((to - from) * rate));
       const n = Math.min(r.buckets, samples);
       const out = { t_s: [] as number[], min: [] as number[], max: [] as number[], samples };
@@ -270,7 +285,8 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
         let lo = Infinity;
         let hi = -Infinity;
         for (let k = 0; k < per; k++) {
-          const v = value(a + ((b - a) * (k + 0.5)) / per);
+          const at = a + ((b - a) * (k + 0.5)) / per;
+          const v = onTrack ? along(at) : value(at);
           lo = Math.min(lo, v);
           hi = Math.max(hi, v);
         }

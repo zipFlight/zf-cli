@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// One flight played back: video (when there is one), plots and events on a shared clock.
+// One flight played back: video (when there is one), the track on a map (when positions were
+// logged), plots and events on a shared clock.
 //
 // The clock is flight time in seconds since the start of the log. While the video is playing
 // and covers the current time, the video is the clock, so picture and plots cannot drift apart.
@@ -11,6 +12,7 @@ import {
 } from "./api";
 import { clock, startText } from "./format";
 import PlotStack from "./PlotStack";
+import ReplayMap from "./ReplayMap";
 
 const RATES = [0.5, 1, 2, 4, 8];
 const PLOTS_MIN = 300;
@@ -28,6 +30,8 @@ function preciseClock(seconds: number): string {
 export default function Replay(props: {
   flightId: string;
   copyVideos: boolean;
+  /** Whether maps load a street map from the internet. */
+  streetMap: boolean;
   /** Height the playback copy is scaled down to; 0 keeps the video's size. */
   proxyHeight: number;
   onBack: () => void;
@@ -45,6 +49,30 @@ export default function Replay(props: {
   const [progress, setProgress] = useState<VideoProgress | null>(null);
   const [allEvents, setAllEvents] = useState(false);
   const videoEl = useRef<HTMLVideoElement>(null);
+  // What the stage shows when the flight has both a video and a track: one of them, or both
+  // with one large and the other in a corner.
+  const [view, setView] = useState<"video" | "map" | "both">(() => {
+    try {
+      const saved = localStorage.getItem("zf.replayView");
+      return saved === "video" || saved === "map" ? saved : "both";
+    } catch {
+      return "both";
+    }
+  });
+  const [large, setLarge] = useState<"video" | "map">(() => {
+    try {
+      return localStorage.getItem("zf.replayLarge") === "map" ? "map" : "video";
+    } catch {
+      return "video";
+    }
+  });
+  const remember = (key: string, value: string) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // The choice then lasts until the app is closed.
+    }
+  };
 
   // Width of the plots column; the bar between the columns changes it.
   const body = useRef<HTMLDivElement>(null);
@@ -255,6 +283,18 @@ export default function Replay(props: {
     seek(((e.clientX - box.left) / box.width) * duration);
   };
   const begin = startText(flight);
+  const hasTrack = (flight.track_preview?.length ?? 0) > 1;
+  // Without a video (and none being made) the map has the stage to itself.
+  const hasVideo = video !== null || progress !== null;
+  const showMap = hasTrack && (view !== "video" || !hasVideo);
+  const showVideo = !hasTrack || (hasVideo && view !== "map");
+  const both = showMap && showVideo;
+  const corner = both ? (large === "video" ? "map" : "video") : null;
+  const swap = () => {
+    const next = large === "video" ? "map" : "video";
+    setLarge(next);
+    remember("zf.replayLarge", next);
+  };
 
   return (
     <div className="replay">
@@ -270,10 +310,11 @@ export default function Replay(props: {
       <div className={`replay-body ${dragging ? "resizing" : ""}`} ref={body}>
         <div className="replay-left">
           <div className="stage">
+            <div className={`pane ${corner === "video" ? "corner" : ""}`} style={{ visibility: showVideo ? "visible" : "hidden" }}>
             {video && videoUrl && !videoFailed ? (
               <>
                 <video ref={videoEl} src={videoUrl} muted={!video.has_audio} playsInline preload="auto"
-                  style={{ visibility: covers(t) ? "visible" : "hidden" }}
+                  style={{ visibility: showVideo && covers(t) ? "visible" : "hidden" }}
                   onLoadedMetadata={(e) => {
                     const length = e.currentTarget.duration;
                     if (Number.isFinite(length) && length > 0) setPlayerLength(length);
@@ -298,6 +339,14 @@ export default function Replay(props: {
                 <div className="muted small">A copy that plays smoothly is made; this needs ffmpeg on this computer.</div>
               </div>
             )}
+              {corner === "video" && <button className="pane-swap" onClick={swap} title="Make the video large and the map small" aria-label="Make the video large">⤢</button>}
+            </div>
+            {showMap && (
+              <div className={`pane ${corner === "map" ? "corner" : ""}`}>
+                <ReplayMap flightId={flightId} duration={duration} now={t} streetMap={props.streetMap} onSeek={seek} />
+                {corner === "map" && <button className="pane-swap" onClick={swap} title="Make the map large and the video small" aria-label="Make the map large">⤢</button>}
+              </div>
+            )}
           </div>
 
           <div className="transport">
@@ -310,6 +359,17 @@ export default function Replay(props: {
               {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
             </select>
             <span className="muted small">Space plays · ← → step 1 s · Shift 10 s</span>
+            <span className="spacer" />
+            {hasTrack && !hasVideo && <button onClick={attach}>Attach a video…</button>}
+            {hasTrack && hasVideo && (
+              <span className="segmented" role="group" aria-label="What to show">
+                {(["video", "both", "map"] as const).map((v) => (
+                  <button key={v} className={view === v ? "active" : ""} onClick={() => { setView(v); remember("zf.replayView", v); }}>
+                    {v === "video" ? "Video" : v === "map" ? "Map" : "Both"}
+                  </button>
+                ))}
+              </span>
+            )}
           </div>
 
           <div className="scrubber" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); scrub(e); }}

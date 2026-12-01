@@ -400,3 +400,26 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .wheel-hint { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 9; pointer-events: none;
   background: rgba(20, 20, 20, 0.88); color: #fff; padding: 0.7rem 1.1rem; border-radius: 8px; font-size: 1rem; white-space: nowrap; }
 kbd { font: inherit; font-size: 0.9em; border: 1px solid currentColor; border-radius: 4px; padding: 0 0.3em; opacity: 0.9; }
+
+/* The stage holds the video and the map as panes: each fills it, or sits in a corner of the other. */
+.stage > .pane { position: absolute; inset: 0; background: #000; overflow: hidden; }
+.stage > .pane.corner { inset: auto 0.6rem 0.6rem auto; width: 34%; min-width: 180px; aspect-ratio: 4 / 3; z-index: 3;
+  border: 1px solid rgba(255, 255, 255, 0.55); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5); }
+.stage > .pane.corner .stage-note { font-size: 0.8rem; padding: 0.4rem; gap: 0.3rem; }
+.pane-swap { position: absolute; top: 0.3rem; right: 0.3rem; z-index: 4; padding: 0.05rem 0.4rem; line-height: 1.3;
+  background: rgba(20, 20, 20, 0.75); color: #fff; border: 1px solid rgba(255, 255, 255, 0.4); }
+.pane-swap:hover { background: rgba(60, 60, 60, 0.9); }
+.replay-map { position: absolute; inset: 0; background: var(--page); }
+.replay-map .map-canvas { position: absolute; inset: 0; }
+.replay-map .stage-note { color: var(--ink-2); }
+.map-buttons { position: absolute; top: 0.4rem; left: 0.4rem; z-index: 2; display: flex; gap: 0.3rem; }
+.map-buttons button { padding: 0.15rem 0.55rem; font-size: 0.84rem; background: color-mix(in srgb, var(--surface) 88%, transparent); }
+.map-buttons button.active { background: var(--series); color: #fff; border-color: var(--series); }
+.pane.corner .map-buttons button { font-size: 0.76rem; padding: 0.1rem 0.4rem; }
+.map-offline { position: absolute; left: 0.5rem; bottom: 2rem; z-index: 2; background: color-mix(in srgb, var(--surface) 85%, transparent); padding: 0.1rem 0.4rem; border-radius: 4px; }
+.craft-marker { width: 32px; height: 32px; pointer-events: none; }
+.craft-marker svg { display: block; overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }
+.craft-marker .arrow, .craft-marker .dot { fill: var(--series); stroke: #fff; stroke-width: 2; stroke-linejoin: round; }
+.craft-marker .dot { display: none; }
+.craft-marker.no-heading .arrow { display: none; }
+.craft-marker.no-heading .dot { display: block; }

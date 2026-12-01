@@ -17,13 +17,13 @@ import MapTimeline, { bucketOf, buildTimeline } from "./MapTimeline";
 
 maplibregl.setWorkerUrl(workerUrl);
 
-const STREET_MAP = "https://tiles.openfreemap.org/styles/liberty";
-function css(name: string): string {
+export const STREET_MAP = "https://tiles.openfreemap.org/styles/liberty";
+export function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
 /** A map with no background: just a surface in the theme's colour. */
-function plainStyle(): StyleSpecification {
+export function plainStyle(): StyleSpecification {
   return {
     version: 8,
     sources: {},

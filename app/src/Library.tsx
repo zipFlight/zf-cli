@@ -165,7 +165,7 @@ export default function Library(props: {
   if (replay) {
     return (
       <ErrorBoundary what="The replay" onLeave={() => setReplay(null)} leaveLabel="Back to the library">
-        <Replay flightId={replay} copyVideos={copyLogs} proxyHeight={props.proxyHeight} onBack={() => setReplay(null)}
+        <Replay flightId={replay} copyVideos={copyLogs} streetMap={props.streetMap} proxyHeight={props.proxyHeight} onBack={() => setReplay(null)}
           onChanged={() => { load(); onLibraryChanged(); }} />
       </ErrorBoundary>
     );

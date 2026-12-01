@@ -359,7 +359,8 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .plots-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.5rem 0.7rem 0.2rem; }
 .plots-bar .segmented button { padding: 0.2rem 0.55rem; font-size: 0.86rem; }
 .plots-hint { padding: 0 0.7rem 0.3rem; }
-.plot-stack { flex: 1; min-height: 0; overflow: auto; padding: 0 0.7rem 0.6rem; }
+/* Room on the right for the scroll bar, which WebKitGTK draws over the content. */
+.plot-stack { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 0 1.2rem 0.6rem 0.7rem; }
 .plot.big { margin: 0.2rem 0 0.5rem; }
 .plot.big svg { cursor: crosshair; user-select: none; }
 .plot-legend { display: flex; flex-wrap: wrap; gap: 0.1rem 0.9rem; align-items: center; font-size: 0.82rem; min-height: 1.5rem; }
@@ -392,3 +393,10 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .picker-fields .check span:first-of-type { overflow-wrap: anywhere; }
 .picker-foot { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; padding: 0.6rem; border-top: 1px solid var(--line); }
 .picker-foot select { max-width: 14rem; }
+.plot.big svg { display: block; }
+.plot-grip { height: 8px; cursor: ns-resize; position: relative; touch-action: none; }
+.plot-grip::after { content: ""; position: absolute; left: 46px; right: 6px; top: 3px; height: 2px; border-radius: 1px; background: var(--line); }
+.plot-grip:hover::after { background: var(--axis); }
+.wheel-hint { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 9; pointer-events: none;
+  background: rgba(20, 20, 20, 0.88); color: #fff; padding: 0.7rem 1.1rem; border-radius: 8px; font-size: 1rem; white-space: nowrap; }
+kbd { font: inherit; font-size: 0.9em; border: 1px solid currentColor; border-radius: 4px; padding: 0 0.3em; opacity: 0.9; }

@@ -11,7 +11,10 @@ import { api, type EventRow, type SeriesData, type SeriesInfo } from "./api";
 import { clock } from "./format";
 
 export type SeriesRef = { msg_type: string; field: string; instance: number | null };
-export type PlotSpec = { id: number; series: SeriesRef[] };
+/** `height` is set once the user has dragged the plot to a size; otherwise plots share the room. */
+export type PlotSpec = { id: number; series: SeriesRef[]; height?: number };
+type Saved = SeriesRef[] | { series: SeriesRef[]; height?: number };
+const MIN_HEIGHT = 130;
 type View = [number, number];
 
 /** At most this many series share a plot: the palette has that many clearly distinct colours. */
@@ -30,7 +33,8 @@ const PRESETS: { name: string; plots: SeriesRef[][] }[] = [
 ];
 
 let nextId = 1;
-const withIds = (plots: SeriesRef[][]): PlotSpec[] => plots.map((series) => ({ id: nextId++, series }));
+const withIds = (plots: Saved[]): PlotSpec[] =>
+  plots.map((p) => (Array.isArray(p) ? { id: nextId++, series: p } : { id: nextId++, series: p.series, height: p.height }));
 const sameSeries = (a: SeriesRef, b: SeriesRef) =>
   a.msg_type === b.msg_type && a.field === b.field && a.instance === b.instance;
 const keyOf = (s: SeriesRef) => `${s.msg_type}\u001f${s.field}\u001f${s.instance ?? ""}`;
@@ -60,10 +64,13 @@ type PlotProps = {
   spec: PlotSpec;
   index: SeriesInfo[];
   view: View;
+  height: number;
   duration: number;
   now: number;
   hover: number | null;
   events: EventRow[];
+  onHeight: (plotId: number, height: number | null) => void;
+  onPlainWheel: () => void;
   onView: (view: View) => void;
   onHover: (t: number | null) => void;
   onSeek: (t: number) => void;
@@ -72,12 +79,12 @@ type PlotProps = {
 };
 
 const Plot = memo(function Plot(props: PlotProps) {
-  const { flightId, spec, view, duration, now, hover, events } = props;
+  const { flightId, spec, view, height, duration, now, hover, events } = props;
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(420);
   const [data, setData] = useState<Record<string, SeriesData>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
-  const [height, left, top, bottom, right] = [130, 46, 6, 16, 6];
+  const [left, top, bottom, right] = [46, 6, 16, 6];
 
   useEffect(() => {
     const el = frame.current;
@@ -155,7 +162,7 @@ const Plot = memo(function Plot(props: PlotProps) {
       return { line, band, single: d.t_s.length === 1 ? [x(d.t_s[0]), y(d.min[0])] : null };
     });
     return { lo, hi, y, paths };
-  }, [data, seriesKey, view[0], view[1], width, x]);
+  }, [data, seriesKey, view[0], view[1], width, height, x]);
 
   // Wheel zooms about the pointer; dragging pans; a press without movement jumps there.
   const svg = useRef<SVGSVGElement>(null);
@@ -164,8 +171,8 @@ const Plot = memo(function Plot(props: PlotProps) {
     const box = svg.current!.getBoundingClientRect();
     return view[0] + ((clientX - box.left - left) / (box.width - left - right)) * span;
   };
-  const latest = useRef({ view, duration, onView: props.onView });
-  latest.current = { view, duration, onView: props.onView };
+  const latest = useRef({ view, duration, onView: props.onView, onPlainWheel: props.onPlainWheel });
+  latest.current = { view, duration, onView: props.onView, onPlainWheel: props.onPlainWheel };
   useEffect(() => {
     const el = svg.current;
     if (!el) return;
@@ -175,7 +182,10 @@ const Plot = memo(function Plot(props: PlotProps) {
       const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
       if (!horizontal && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
         // A plain wheel zooms only when there is no list to scroll past the plots.
-        if (el.closest(".plot-stack")?.classList.contains("scrolls")) return;
+        if (el.closest(".plot-stack")?.classList.contains("scrolls")) {
+          latest.current.onPlainWheel();
+          return;
+        }
       }
       e.preventDefault();
       const box = el.getBoundingClientRect();
@@ -218,6 +228,12 @@ const Plot = memo(function Plot(props: PlotProps) {
     props.index.find((m) => m.msg_type === s.msg_type)?.fields.find((f) => f.name === s.field)?.unit ?? "";
   const range = drawn ? drawn.hi - drawn.lo : 1;
   const inView = (t: number) => t >= view[0] && t <= view[1];
+  // More grid lines as the plot gets taller.
+  const steps = height >= 420 ? 6 : height >= 240 ? 4 : 2;
+  const ticks = drawn
+    ? Array.from({ length: steps + 1 }, (_, i) => drawn.lo + range * 0.08 + ((range * 0.84) / steps) * i)
+    : [];
+  const grip = useRef<{ y: number; height: number } | null>(null);
 
   return (
     <div className="plot big" ref={frame}>
@@ -273,7 +289,7 @@ const Plot = memo(function Plot(props: PlotProps) {
         onPointerLeave={() => !drag.current && props.onHover(null)}
         onDoubleClick={() => props.onView([0, duration])}>
         <clipPath id={`clip-${spec.id}`}><rect x={left} y={0} width={width - left - right} height={height - bottom} /></clipPath>
-        {drawn && [drawn.hi - range * 0.08, (drawn.hi + drawn.lo) / 2, drawn.lo + range * 0.08].map((v) => (
+        {drawn && ticks.map((v) => (
           <g key={v}>
             <line className="grid" x1={left} x2={width - right} y1={drawn.y(v)} y2={drawn.y(v)} />
             <text className="tick" x={left - 5} y={drawn.y(v) + 3.5} textAnchor="end">{tidy(v, range)}</text>
@@ -303,6 +319,18 @@ const Plot = memo(function Plot(props: PlotProps) {
           </text>
         )}
       </svg>
+      <div className="plot-grip" role="separator" aria-orientation="horizontal"
+        title="Drag to make this plot taller or shorter · double-click to share the room again"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          grip.current = { y: e.clientY, height };
+        }}
+        onPointerMove={(e) => {
+          const g = grip.current;
+          if (g) props.onHeight(spec.id, Math.max(80, Math.min(2000, Math.round(g.height + e.clientY - g.y))));
+        }}
+        onPointerUp={() => (grip.current = null)}
+        onDoubleClick={() => props.onHeight(spec.id, null)} />
     </div>
   );
 });
@@ -413,7 +441,7 @@ export default function PlotStack(props: {
   const storeKey = `zf.plots.${props.autopilot || "any"}`;
   const [plots, setPlots] = useState<PlotSpec[]>(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(storeKey) ?? "null") as SeriesRef[][] | null;
+      const saved = JSON.parse(localStorage.getItem(storeKey) ?? "null") as Saved[] | null;
       if (Array.isArray(saved) && saved.length > 0) return withIds(saved);
     } catch {
       // Fall through to the default.
@@ -433,7 +461,7 @@ export default function PlotStack(props: {
 
   useEffect(() => {
     try {
-      localStorage.setItem(storeKey, JSON.stringify(plots.map((p) => p.series)));
+      localStorage.setItem(storeKey, JSON.stringify(plots.map((p) => (p.height ? { series: p.series, height: p.height } : p.series))));
     } catch {
       // The plots then last until the page is left.
     }
@@ -468,24 +496,59 @@ export default function PlotStack(props: {
         return { ...p, series: [...p.series, ...fresh].slice(0, MAX_SERIES) };
       });
     });
+  const setHeight = useCallback((plotId: number, height: number | null) => {
+    setPlots((all) => all.map((p) => (p.id === plotId ? { ...p, height: height ?? undefined } : p)));
+  }, []);
+  // Zoom in or out about the playback position when it is in view, else about the middle.
+  const zoomBy = (factor: number) => {
+    const at = now >= view[0] && now <= view[1] ? now : (view[0] + view[1]) / 2;
+    const next = Math.max(0.2, Math.min(duration, span * factor));
+    const from = Math.max(0, Math.min(duration - next, at - ((at - view[0]) / span) * next));
+    setView([from, from + next]);
+  };
+  // Rolling the wheel over a plot while the plots scroll: say once how to zoom instead.
+  const [wheelHint, setWheelHint] = useState(false);
+  const hintTimer = useRef(0);
+  const plainWheel = useCallback(() => {
+    setWheelHint(true);
+    window.clearTimeout(hintTimer.current);
+    hintTimer.current = window.setTimeout(() => setWheelHint(false), 1600);
+  }, []);
+  useEffect(() => () => window.clearTimeout(hintTimer.current), []);
   const zoomTo = (from: number, to: number) => {
     const a = Math.max(0, Math.min(duration, from));
     const b = Math.max(a + 0.2, Math.min(duration, to));
     setView([a, b]);
   };
 
-  // Whether the stack scrolls decides what a plain mouse wheel does over a plot.
+  // Plots share the height of the panel, so a single plot fills it; none gets smaller than
+  // MIN_HEIGHT, and then the stack scrolls. Whether it scrolls decides what a plain mouse
+  // wheel does over a plot.
   const stack = useRef<HTMLDivElement>(null);
   const [scrolls, setScrolls] = useState(false);
+  const [room, setRoom] = useState(0);
   useEffect(() => {
     const el = stack.current;
     if (!el) return;
-    const check = () => setScrolls(el.scrollHeight > el.clientHeight + 4);
+    const check = () => {
+      setScrolls(el.scrollHeight > el.clientHeight + 4);
+      setRoom(el.clientHeight);
+    };
     check();
     const observer = new ResizeObserver(check);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [plots.length]);
+  }, []);
+  // Legend, grip and margins of a plot, beside its drawing.
+  const AROUND = 48;
+  const fixed = plots.filter((p) => p.height);
+  const free = plots.length - fixed.length;
+  const left = room - 12 - fixed.reduce((sum, p) => sum + p.height! + AROUND, 0);
+  const shared = free > 0 ? Math.max(MIN_HEIGHT, Math.floor(left / free) - AROUND) : MIN_HEIGHT;
+  useEffect(() => {
+    const el = stack.current;
+    if (el) setScrolls(el.scrollHeight > el.clientHeight + 4);
+  }, [plots, shared]);
 
   return (
     <div className="plots-panel">
@@ -503,6 +566,8 @@ export default function PlotStack(props: {
           {props.videoRange && (
             <button onClick={() => zoomTo(props.videoRange![0], props.videoRange![1])} title="Show the part of the flight the video covers">Video</button>
           )}
+          <button onClick={() => zoomBy(2)} disabled={!zoomed} aria-label="Zoom out" title="Zoom out">−</button>
+          <button onClick={() => zoomBy(0.5)} aria-label="Zoom in" title="Zoom in">+</button>
           <button onClick={() => setView([0, duration])} className={zoomed ? "" : "active"} title="Show the whole flight (or double-click a plot)">All</button>
         </span>
         <label className="check small" title="When zoomed in, keep the playback position in view">
@@ -510,17 +575,19 @@ export default function PlotStack(props: {
         </label>
       </div>
       <div className="muted small plots-hint">
-        {scrolls ? "Ctrl + wheel zooms" : "Wheel zooms"} · drag pans · click jumps there · double-click shows all
+        {scrolls ? <><kbd>Ctrl</kbd> + wheel zooms</> : "Wheel zooms"} · drag pans · click jumps there · double-click shows all
         {zoomed && <> · showing {timeText(view[0], span)} to {timeText(view[1], span)}</>}
       </div>
       <div className={`plot-stack ${scrolls ? "scrolls" : ""}`} ref={stack}>
         {plots.map((spec) => (
-          <Plot key={spec.id} flightId={flightId} spec={spec} index={index} view={view} duration={duration} now={now}
+          <Plot key={spec.id} flightId={flightId} spec={spec} index={index} view={view} height={spec.height ?? shared}
+            duration={duration} now={now} onHeight={setHeight} onPlainWheel={plainWheel}
             hover={hover} events={props.events} onView={changeView} onHover={setHover} onSeek={props.onSeek}
             onRemoveSeries={removeSeries} onRemovePlot={removePlot} />
         ))}
         {plots.length === 0 && <p className="muted center">No plots. Add one, or pick a preset.</p>}
       </div>
+      {wheelHint && <div className="wheel-hint" role="status">Hold <kbd>Ctrl</kbd> and roll the wheel to zoom the plots</div>}
       {picking && <Picker index={index} plots={plots} onAdd={add} onClose={() => setPicking(false)} />}
     </div>
   );

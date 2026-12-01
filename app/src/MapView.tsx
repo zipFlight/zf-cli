@@ -4,7 +4,7 @@
 // The background is optional. Off (the default), or when the tile server cannot be reached,
 // the tracks are drawn to scale on a plain surface and nothing leaves the computer. On, a
 // street map is loaded from OpenFreeMap; the server then sees which area is being looked at.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -13,15 +13,11 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { FlightRow } from "./api";
 import { currentUnits, startText } from "./format";
+import MapTimeline, { bucketOf, buildTimeline } from "./MapTimeline";
 
 maplibregl.setWorkerUrl(workerUrl);
 
 const STREET_MAP = "https://tiles.openfreemap.org/styles/liberty";
-const ATTRIBUTION =
-  '<a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> © ' +
-  '<a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> Data from ' +
-  '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
-
 function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
@@ -72,17 +68,51 @@ export default function MapView(props: {
   selected: string | null;
   streetMap: boolean;
   onSelect: (flightId: string) => void;
-  /** Called with west, south, east, north when the user asks for the flights in view. */
-  onUseArea: (bbox: [number, number, number, number]) => void;
+  /**
+   * Called when the user asks for the flights in view: west, south, east, north, and the chosen
+   * period as first and last day (`YYYY-MM-DD`) when it is narrower than all time.
+   */
+  onUseArea: (bbox: [number, number, number, number], period: [string, string] | null) => void;
 }) {
   const holder = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const latest = useRef(props);
-  latest.current = props;
   const [ready, setReady] = useState(false);
   const [offline, setOffline] = useState(false);
-  const { flights, selected, streetMap } = props;
-  const mapped = flights.filter((f) => f.track_preview && f.track_preview.length > 1).length;
+  const { selected, streetMap } = props;
+  const withTrack = useMemo(
+    () => props.flights.filter((f) => f.track_preview && f.track_preview.length > 1),
+    [props.flights],
+  );
+
+  // The period slider. Its buckets depend on how far apart the flights are.
+  const startOf = (f: FlightRow) => (f.start_utc ? new Date(f.start_utc.replace(" ", "T") + "Z") : null);
+  const timeline = useMemo(
+    () => buildTimeline(withTrack.map(startOf).filter((d): d is Date => d !== null)),
+    [withTrack],
+  );
+  const [period, setPeriod] = useState<[number, number] | null>(null);
+  const last = timeline ? timeline.counts.length - 1 : 0;
+  // A choice made for another set of flights may no longer fit.
+  const [from, to] = period && period[1] <= last ? period : [0, last];
+  const flights = useMemo(() => {
+    if (!timeline || (from === 0 && to === last)) return withTrack;
+    return withTrack.filter((f) => {
+      const start = startOf(f);
+      if (!start) return false;
+      const bucket = bucketOf(timeline.edges, start);
+      return bucket >= from && bucket <= to;
+    });
+  }, [withTrack, timeline, from, to, last]);
+  const mapped = flights.length;
+
+  // One track is always drawn clearly: the selected flight, else the newest one shown.
+  const focus = useMemo(() => {
+    if (selected && flights.some((f) => f.flight_id === selected)) return selected;
+    const newest = [...flights].sort((a, b) => (b.start_utc ?? "").localeCompare(a.start_utc ?? ""))[0];
+    return newest?.flight_id ?? null;
+  }, [flights, selected]);
+  latest.current = { ...props, flights };
 
   // Build the map once per background choice.
   useEffect(() => {
@@ -105,7 +135,8 @@ export default function MapView(props: {
       "bottom-left",
     );
     if (streetMap) {
-      instance.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: ATTRIBUTION }));
+      // The credits come with the map style.
+      instance.addControl(new maplibregl.AttributionControl({ compact: true }));
     }
 
     let loaded = false;
@@ -126,20 +157,27 @@ export default function MapView(props: {
       if (instance.getSource("tracks")) return;
       const series = css("--series");
       instance.addSource("tracks", { type: "geojson", data: tracks(latest.current.flights), promoteId: "flight_id" });
-      // A surface-coloured edge keeps crossing tracks apart and legible over a street map.
-      instance.addLayer({
-        id: "tracks-edge", type: "line", source: "tracks",
-        layout: { "line-join": "round", "line-cap": "round" },
-        paint: { "line-color": css("--surface"), "line-width": 6, "line-opacity": 0.9 },
-      });
+      // Every track is drawn faintly, so many flights over one field stay readable; the one
+      // under the pointer comes forward. The track in focus is drawn again on top, clearly.
       instance.addLayer({
         id: "tracks", type: "line", source: "tracks",
         layout: { "line-join": "round", "line-cap": "round" },
         paint: {
           "line-color": series,
-          "line-width": ["case", ["boolean", ["feature-state", "selected"], false], 4.5, 2.5],
-          "line-opacity": ["case", ["boolean", ["feature-state", "selected"], false], 1, 0.75],
+          "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 3, 2],
+          "line-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 0.7, 0.4],
         },
+      });
+      const none = ["==", ["get", "flight_id"], ""] as maplibregl.FilterSpecification;
+      instance.addLayer({
+        id: "focus-edge", type: "line", source: "tracks", filter: none,
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": css("--surface"), "line-width": 8 },
+      });
+      instance.addLayer({
+        id: "focus", type: "line", source: "tracks", filter: none,
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": series, "line-width": 4 },
       });
       // A wide invisible line makes thin tracks easy to hit.
       instance.addLayer({
@@ -152,8 +190,8 @@ export default function MapView(props: {
         paint: {
           "circle-radius": 6, "circle-color": series,
           "circle-stroke-color": css("--surface"), "circle-stroke-width": 2,
-          "circle-opacity": ["interpolate", ["linear"], ["zoom"], 11, 1, 13, 0],
-          "circle-stroke-opacity": ["interpolate", ["linear"], ["zoom"], 11, 1, 13, 0],
+          "circle-opacity": ["interpolate", ["linear"], ["zoom"], 11, 0.7, 13, 0],
+          "circle-stroke-opacity": ["interpolate", ["linear"], ["zoom"], 11, 0.7, 13, 0],
         },
       });
       loaded = true;
@@ -163,10 +201,18 @@ export default function MapView(props: {
     instance.on("style.load", addTracks);
 
     const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: "track-tip" });
+    let hovered: string | null = null;
+    const hover = (id: string | null) => {
+      if (id === hovered || !instance.getSource("tracks")) return;
+      if (hovered) instance.setFeatureState({ source: "tracks", id: hovered }, { hover: false });
+      hovered = id;
+      if (id) instance.setFeatureState({ source: "tracks", id }, { hover: true });
+    };
     for (const layer of ["tracks-hit", "starts"]) {
       instance.on("mousemove", layer, (e) => {
         const p = e.features?.[0]?.properties;
         if (!p) return;
+        hover(String(p.flight_id));
         instance.getCanvas().style.cursor = "pointer";
         const body = document.createElement("div");
         const title = document.createElement("strong");
@@ -177,6 +223,7 @@ export default function MapView(props: {
         tip.setLngLat(e.lngLat).setDOMContent(body).addTo(instance);
       });
       instance.on("mouseleave", layer, () => {
+        hover(null);
         instance.getCanvas().style.cursor = "";
         tip.remove();
       });
@@ -208,22 +255,26 @@ export default function MapView(props: {
     (map.current?.getSource("starts") as GeoJSONSource | undefined)?.setData(starts(flights));
   }, [flights, ready]);
 
-  // Mark the selected flight and bring it into view.
-  const marked = useRef<string | null>(null);
+  // Draw the track in focus on top.
   useEffect(() => {
     const instance = map.current;
     if (!ready || !instance) return;
-    if (marked.current) instance.setFeatureState({ source: "tracks", id: marked.current }, { selected: false });
-    marked.current = selected;
-    if (!selected) return;
-    instance.setFeatureState({ source: "tracks", id: selected }, { selected: true });
-    const flight = flights.find((f) => f.flight_id === selected);
+    const only = ["==", ["get", "flight_id"], focus ?? ""] as maplibregl.FilterSpecification;
+    instance.setFilter("focus-edge", only);
+    instance.setFilter("focus", only);
+  }, [focus, ready]);
+
+  // Bring a flight the user selected into view.
+  useEffect(() => {
+    const instance = map.current;
+    if (!ready || !instance || !selected) return;
+    const flight = latest.current.flights.find((f) => f.flight_id === selected);
     const box = flight && bounds([flight]);
     // Go to it when it is out of view, or in view but too small to make out.
     if (box && (!instance.getBounds().contains(box.getCenter()) || instance.getZoom() < 12)) {
       instance.fitBounds(box, { padding: 80, maxZoom: 17 });
     }
-  }, [selected, ready, flights]);
+  }, [selected, ready]);
 
   const fitAll = () => {
     const box = bounds(flights);
@@ -231,7 +282,14 @@ export default function MapView(props: {
   };
   const useArea = () => {
     const b = map.current?.getBounds();
-    if (b) props.onUseArea([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
+    if (!b) return;
+    const day = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const narrowed = timeline && !(from === 0 && to === last);
+    const days: [string, string] | null = narrowed
+      ? [day(timeline.edges[from]), day(new Date(timeline.edges[to + 1].getTime() - 86_400_000))]
+      : null;
+    props.onUseArea([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], days);
   };
 
   return (
@@ -239,17 +297,25 @@ export default function MapView(props: {
       <div ref={holder} className="map" role="application" aria-label="Map of flight tracks" />
       <div className="map-bar">
         <span>
-          {mapped} of {flights.length} {flights.length === 1 ? "flight" : "flights"} on the map
-          {mapped < flights.length && <span className="muted"> · the others have no GPS track</span>}
+          {mapped} of {props.flights.length} {props.flights.length === 1 ? "flight" : "flights"} on the map
+          {withTrack.length < props.flights.length && (
+            <span className="muted"> · {props.flights.length - withTrack.length} without a GPS track</span>
+          )}
         </span>
         {offline && <span className="muted">Street map not reachable; showing tracks only.</span>}
+        {timeline && <MapTimeline timeline={timeline} from={from} to={to} onChange={(a, b) => setPeriod([a, b])} />}
         <span className="spacer" />
-        <button onClick={fitAll} disabled={mapped === 0}>Show all</button>
-        <button onClick={useArea} disabled={mapped === 0} title="Filter the list to flights that touch the area shown">
+        <button onClick={fitAll} disabled={mapped === 0} title="Zoom to all the tracks shown">Fit all</button>
+        <button onClick={useArea} disabled={mapped === 0}
+          title="Filter the list to flights that touch the area shown, in the period chosen">
           List flights in this area
         </button>
       </div>
-      {mapped === 0 && <div className="map-empty muted">None of these flights has a GPS track.</div>}
+      {mapped === 0 && (
+        <div className="map-empty muted">
+          {withTrack.length === 0 ? "None of these flights has a GPS track." : "No flight in this period."}
+        </div>
+      )}
     </div>
   );
 }

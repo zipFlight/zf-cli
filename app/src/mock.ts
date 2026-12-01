@@ -47,6 +47,17 @@ let flights: FlightRow[] = [
   row({ flight_id: "0f1e2d3c4b5a6978", title: "bench test", alt_preview: profile(0.3, 9), start_utc: null, duration_s: 74, max_alt_m: 0.3,
         batt_min_v: 7.9, dir: "flights/undated/0f1e2d3c4b5a6978" }),
 ];
+// A season of flights over one field, to try the map with many overlapping tracks.
+for (let i = 0; i < 24; i++) {
+  const day = new Date(Date.UTC(2026, 3, 4 + i * 9 + (i % 3) * 2, 9 + (i % 5), 10));
+  const stamp = day.toISOString().slice(0, 19).replace("T", " ");
+  flights.push(row({
+    flight_id: `5ea50${String(i).padStart(11, "0")}`, title: `Field session ${i + 1}`, start_utc: stamp, start_source: "gps",
+    duration_s: 400 + i * 23, armed_s: 380 + i * 23, distance_m: 600 + i * 55, max_alt_m: 12 + (i % 7) * 3,
+    max_speed_ms: 8 + (i % 4), batt_min_v: 6.4 - (i % 5) * 0.08,
+    track_preview: track(90, 45.0004 + (i % 4) * 0.0002, 7.0003 - (i % 3) * 0.0003, 0.0006 + (i % 5) * 0.0002, 1.2 + (i % 6) * 0.45),
+  }));
+}
 const notes: Record<string, string> = {
   "53fb9a00e3813afd": "New battery pack, camera on board, no GPS. Same half hour as the flight before.",
 };

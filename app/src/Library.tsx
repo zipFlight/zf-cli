@@ -233,7 +233,10 @@ export default function Library(props: {
           <ErrorBoundary what="The map" onLeave={() => show("table")} leaveLabel="Back to the table">
           <Suspense fallback={<p className="muted center">Loading the map…</p>}>
             <MapView flights={flights ?? []} selected={selected} streetMap={props.streetMap} onSelect={setSelected}
-              onUseArea={(bbox) => { set({ bbox }); show("table"); }} />
+              onUseArea={(bbox, period) => {
+                set(period ? { bbox, date_from: period[0], date_to: period[1] } : { bbox });
+                show("table");
+              }} />
           </Suspense>
           </ErrorBoundary>
         ) : cards ? (

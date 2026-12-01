@@ -278,3 +278,24 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .track-tip .maplibregl-popup-tip { display: none; }
 .track-tip { pointer-events: none; }
 .maplibregl-ctrl-scale { background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--ink); border-color: var(--ink-2); }
+
+.timeline { display: flex; align-items: center; gap: 0.6rem; flex: 1 1 18rem; min-width: 14rem; max-width: 34rem; }
+.timeline-track {
+  position: relative; flex: 1; height: 30px; display: flex; align-items: flex-end; gap: 1px;
+  padding: 0; cursor: pointer; touch-action: none; border-bottom: 1px solid var(--axis);
+}
+.timeline .bar { flex: 1; min-width: 1px; background: var(--axis); border-radius: 2px 2px 0 0; }
+.timeline .bar.in { background: var(--series); }
+.timeline-window { position: absolute; top: 0; bottom: 0; background: var(--selected); pointer-events: none; }
+.timeline .handle {
+  position: absolute; top: -3px; bottom: -4px; width: 13px; margin-left: -6.5px; cursor: ew-resize;
+  display: grid; place-items: center; touch-action: none;
+}
+.timeline .handle::before {
+  content: ""; width: 5px; height: 100%; border-radius: 3px;
+  background: var(--ink); border: 1px solid var(--surface);
+}
+.timeline .handle:focus-visible { outline: none; }
+.timeline .handle:focus-visible::before, .timeline .handle:hover::before { background: var(--series); }
+.timeline-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.timeline-text .link { margin-left: 0.5rem; }

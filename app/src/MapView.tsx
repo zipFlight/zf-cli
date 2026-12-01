@@ -5,10 +5,16 @@
 // the tracks are drawn to scale on a plain surface and nothing leaves the computer. On, a
 // street map is loaded from OpenFreeMap; the server then sees which area is being looked at.
 import { useEffect, useRef, useState } from "react";
-import maplibregl, { type GeoJSONSource, type StyleSpecification } from "maplibre-gl";
+import * as maplibregl from "maplibre-gl";
+import type { GeoJSONSource, StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+// The map does its heavy work in a worker that lives in a file of its own. The bundler has to be
+// told to ship that file (with what it imports) and say where it ended up.
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { FlightRow } from "./api";
 import { currentUnits, startText } from "./format";
+
+maplibregl.setWorkerUrl(workerUrl);
 
 const STREET_MAP = "https://tiles.openfreemap.org/styles/liberty";
 const ATTRIBUTION =

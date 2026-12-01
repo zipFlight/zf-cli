@@ -6,6 +6,8 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  // The map library's worker is an ES module.
+  worker: { format: "es" },
   server: {
     port: 1420,
     strictPort: true,

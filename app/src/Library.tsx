@@ -5,6 +5,7 @@ import {
   type FlightFilter, type FlightRow, type FlightSort, type JobDone, type JobProgress, type LibraryInfo,
   type SortKey, type TagRow, type VehicleRow,
 } from "./api";
+import ErrorBoundary from "./ErrorBoundary";
 import FlightPanel from "./FlightPanel";
 import { distance, duration, fixed, height, startText } from "./format";
 import { Badges, FlightThumb, Stars, Tags } from "./widgets";
@@ -229,10 +230,12 @@ export default function Library(props: {
               ArduPilot <code>.bin</code> and PX4 <code>.ulg</code> logs are read.</p>
           </div>
         ) : view === "map" ? (
+          <ErrorBoundary what="The map" onLeave={() => show("table")} leaveLabel="Back to the table">
           <Suspense fallback={<p className="muted center">Loading the map…</p>}>
             <MapView flights={flights ?? []} selected={selected} streetMap={props.streetMap} onSelect={setSelected}
               onUseArea={(bbox) => { set({ bbox }); show("table"); }} />
           </Suspense>
+          </ErrorBoundary>
         ) : cards ? (
           <div className="table-wrap">
             <div className="cards">

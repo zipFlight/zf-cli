@@ -424,6 +424,7 @@ fn video_attach(
     flight_id: String,
     paths: Vec<String>,
     link: Option<bool>,
+    max_height: Option<u32>,
 ) -> Api<u64> {
     let tools = MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?;
     state.with_library(|_| Ok(()))?;
@@ -472,7 +473,14 @@ fn video_attach(
                 }
             };
             let result = state
-                .with_library(|lib| Ok(lib.plan_video(&flight_id, Path::new(path), link)?))
+                .with_library(|lib| {
+                    let mut plan = lib.plan_video(&flight_id, Path::new(path), link)?;
+                    // Height of the playback copy; 0 keeps the video's own size.
+                    if let Some(height) = max_height {
+                        plan.max_height = height;
+                    }
+                    Ok(plan)
+                })
                 .and_then(|plan| Ok(prepare_video(plan, &tools, &mut progress, &cancel)?))
                 .and_then(|prepared| state.with_library(|lib| Ok(lib.commit_video(prepared)?)));
             match result {

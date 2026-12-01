@@ -79,6 +79,7 @@ fn probes_and_makes_a_playback_copy() {
         &source,
         &proxy,
         info.duration_s,
+        720,
         &mut |f| steps.push(f),
         &CancelToken::new(),
     )
@@ -118,6 +119,23 @@ fn probes_and_makes_a_playback_copy() {
     };
     assert_eq!(count("B"), 0);
     assert!(count("I") >= 4, "{} keyframes", count("I"));
+
+    // Asked to keep the size, or given a limit above it, the picture stays 1280x960.
+    for limit in [0, 1080] {
+        let full = dir.join(format!("full-{limit}.mp4"));
+        make_proxy(
+            &tools,
+            &source,
+            &full,
+            info.duration_s,
+            limit,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let kept = probe(&tools, &full).unwrap();
+        assert_eq!((kept.width, kept.height), (1280, 960), "limit {limit}");
+    }
 
     let thumb = dir.join("thumb.jpg");
     make_thumbnail(&tools, &proxy, &thumb, 2.0).unwrap();
@@ -160,6 +178,7 @@ fn small_videos_are_not_enlarged() {
         &source,
         &proxy,
         6.0,
+        720,
         &mut |_| {},
         &CancelToken::new(),
     )
@@ -202,6 +221,7 @@ fn failures_and_cancellation_leave_no_file() {
         &not_video,
         &out,
         1.0,
+        720,
         &mut |_| {},
         &CancelToken::new(),
     )
@@ -212,7 +232,16 @@ fn failures_and_cancellation_leave_no_file() {
     let source = clip(&tools, &dir, 20);
     let cancel = CancelToken::new();
     let stop = cancel.clone();
-    let err = make_proxy(&tools, &source, &out, 20.0, &mut |_| stop.cancel(), &cancel).unwrap_err();
+    let err = make_proxy(
+        &tools,
+        &source,
+        &out,
+        20.0,
+        0,
+        &mut |_| stop.cancel(),
+        &cancel,
+    )
+    .unwrap_err();
     assert_eq!(err.code(), "job.cancelled");
     assert!(!out.exists() && !dir.join("out.part").exists());
 

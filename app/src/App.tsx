@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, inDesktopApp, pickFolder, type AppInfo, type LibraryInfo } from "./api";
+import { api, errorText, inDesktopApp, pickFolder, setLibraryRoot, type AppInfo, type LibraryInfo } from "./api";
 import { UNIT_CHOICES, currentUnits, duration, setUnits, type Units } from "./format";
 import Library from "./Library";
 import { applyTheme, storedTheme, type Theme } from "./theme";
@@ -35,6 +35,23 @@ export default function App() {
   const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
   const [path, setPath] = useState("");
   const [streetMap, setStreetMap] = useStored("zf.streetMap", false);
+  const [proxyHeight, setProxyHeightState] = useState(() => {
+    try {
+      const saved = localStorage.getItem("zf.proxyHeight");
+      return saved === null ? 1080 : Number(saved) || 0;
+    } catch {
+      return 1080;
+    }
+  });
+  const setProxyHeight = (height: number) => {
+    setProxyHeightState(height);
+    try {
+      localStorage.setItem("zf.proxyHeight", String(height));
+    } catch {
+      // The choice then lasts until the app is closed.
+    }
+  };
+  if (library) setLibraryRoot(library.root);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [units, setUnitsState] = useState<Units>(currentUnits);
   const chooseUnits = (u: Units) => {
@@ -146,6 +163,23 @@ export default function App() {
                 you are viewing; your flights and tracks are not sent. Without a connection the map falls back to
                 tracks only.
               </p>
+              <h3>Video</h3>
+              <label className="check">
+                Playback copy
+                <select value={proxyHeight} onChange={(e) => setProxyHeight(Number(e.target.value))} aria-label="Size of the playback copy">
+                  <option value={720}>up to 720p (smallest, plays anywhere)</option>
+                  <option value={1080}>up to 1080p</option>
+                  <option value={1440}>up to 1440p</option>
+                  <option value={2160}>up to 4K</option>
+                  <option value={0}>same size as the video</option>
+                </select>
+              </label>
+              <p className="muted small">
+                Replay shows a copy of each video that is made when you attach it, because camera files often do
+                not seek well. A video is never enlarged. Larger copies take more space and need a faster
+                computer to play smoothly. The setting applies to videos attached from now on; to change one that
+                is already attached, detach it and attach it again. The original is kept either way.
+              </p>
               <h3>Importing</h3>
               <label className="check">
                 <input type="checkbox" checked={copyLogs} onChange={(e) => setCopyLogs(e.target.checked)} />
@@ -164,7 +198,7 @@ export default function App() {
           )}
         </div>
       ) : (
-        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} onLibraryChanged={refresh} />
+        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} proxyHeight={proxyHeight} onLibraryChanged={refresh} />
       )}
     </div>
   );

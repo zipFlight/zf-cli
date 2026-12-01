@@ -200,6 +200,42 @@ fn linked_videos_and_flight_removal() {
         .to_path_buf();
     assert!(!flight_dir.join("source/a.mp4").exists());
 
+    // A camera clock that puts the video on another day is not believed.
+    let other_day = dir.0.join("other-day.mp4");
+    clip(&tools, &other_day, Some("2024-03-26T10:00:00.000000Z"), 45);
+    let d = lib
+        .attach_video(&flight, &other_day, true, &tools, &mut |_| {}, &cancel)
+        .unwrap();
+    assert_eq!(
+        (d.sync_method.as_str(), d.offset_us),
+        ("none", START_US as i64)
+    );
+    // One that an earlier build did believe is put right when the library is opened.
+    lib.catalog()
+        .connection()
+        .execute(
+            "UPDATE videos SET offset_us = 700000000000, sync_method = 'metadata' WHERE file_id = ?",
+            [&d.file_id],
+        )
+        .unwrap();
+    drop(lib);
+    let mut lib = Library::open(&dir.0.join("library")).unwrap();
+    let fixed = lib.video(&d.file_id).unwrap().unwrap();
+    assert_eq!(
+        (fixed.sync_method.as_str(), fixed.offset_us),
+        ("none", START_US as i64)
+    );
+    assert!(lib.remove_video(&d.file_id).unwrap());
+
+    // The flight list knows about the video and has a picture for it.
+    let row = &lib.flights().unwrap()[0];
+    assert_eq!(row.videos, 1);
+    let thumb = dir
+        .0
+        .join("library")
+        .join(row.video_thumb.as_deref().unwrap());
+    assert!(thumb.is_file(), "{}", thumb.display());
+
     // A second, different video on the same flight.
     let second = dir.0.join("b.mp4");
     clip(&tools, &second, None, 90);

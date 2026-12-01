@@ -16,7 +16,7 @@ function row(p: Partial<FlightRow> & { flight_id: string }): FlightRow {
     title: null, vehicle_id: "v4c2f8da305a0", vehicle: "MatekH743", start_utc: null, start_source: null,
     duration_s: 0, armed_s: null, distance_m: null, max_alt_m: null, max_speed_ms: null,
     batt_used_mah: null, batt_min_v: null, failsafes: 0, errors: 0, crashes: 0, markers: 0,
-    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, tags: [], alt_preview: null, ...p,
+    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, tags: [], alt_preview: null, videos: 0, video_thumb: null, ...p,
   };
 }
 
@@ -156,7 +156,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
     last_t_us: f.duration_s * 1e6, messages: Math.round(f.duration_s * 470), skipped_bytes: 0, imported_at: "2026-11-30 19:10:02",
     files: [{ role: "log", name: `${f.title}.BIN`, orig_path: `/home/you/logs/${f.title}.BIN`, bytes: Math.round(f.duration_s * 18900), linked: false }],
     series: ["ATT", "BARO", "BAT", "CTUN", "IMU", "RCIN", "RCOU", "VIBE"].map((m) => ({ msg_type: m, rows: Math.round(f.duration_s * 10), rate_hz: 10, fields: 9 })),
-    videos: videos[f.flight_id] ?? [],
+    video_list: videos[f.flight_id] ?? [],
   });
   const allVideos = () => Object.values(videos).flat();
   switch (command) {
@@ -206,6 +206,8 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
           if (i === 10) {
             const v = sampleVideo(flightId, (videos[flightId] ?? []).length);
             (videos[flightId] ??= []).push(v);
+            const row = flights.find((f) => f.flight_id === flightId);
+            if (row) { row.videos = videos[flightId].length; row.video_thumb = "/sample-thumb.jpg"; }
             emit("video://done", { job_id: 2, flight_id: flightId, attached: [v], failed: [], cancelled: false });
           }
         }, 150 * (i + 1));
@@ -220,7 +222,11 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       return v;
     }
     case "video_remove":
-      for (const id of Object.keys(videos)) videos[id] = videos[id].filter((x) => x.file_id !== args.fileId);
+      for (const id of Object.keys(videos)) {
+        videos[id] = videos[id].filter((x) => x.file_id !== args.fileId);
+        const row = flights.find((f) => f.flight_id === id);
+        if (row) { row.videos = videos[id].length; if (row.videos === 0) row.video_thumb = null; }
+      }
       return null;
     case "import_paths": {
       const total = 4;

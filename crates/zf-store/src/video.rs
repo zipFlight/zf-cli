@@ -51,10 +51,13 @@ pub struct VideoPlan {
     pub flight_id: String,
     pub source: PathBuf,
     pub link: bool,
+    /// Height the playback copy is scaled down to; `0` keeps the video's size.
+    pub max_height: u32,
     staging: PathBuf,
     /// Flight start in Unix microseconds minus log time, when the flight has GPS time.
     utc_offset_us: Option<i64>,
     first_t_us: i64,
+    last_t_us: i64,
 }
 
 /// A video whose files are ready in the staging area. Made by [`prepare_video`].
@@ -114,6 +117,7 @@ pub fn prepare_video(
             &plan.source,
             &proxy,
             info.duration_s,
+            plan.max_height,
             progress,
             cancel,
         )?;
@@ -155,8 +159,9 @@ impl Library {
             )));
         }
         let conn = self.catalog().connection();
-        let mut stmt =
-            conn.prepare("SELECT utc_offset_us, first_t_us FROM flights WHERE flight_id = ?")?;
+        let mut stmt = conn.prepare(
+            "SELECT utc_offset_us, first_t_us, last_t_us FROM flights WHERE flight_id = ?",
+        )?;
         let mut rows = stmt.query(params![flight_id])?;
         let Some(row) = rows.next()? else {
             return Err(StoreError::Invalid(format!("no flight {flight_id}")));
@@ -171,8 +176,10 @@ impl Library {
                 .root()
                 .join(crate::STAGING_DIR)
                 .join(format!("video-{}-{n}", std::process::id())),
+            max_height: zf_media::PROXY_DEFAULT_HEIGHT,
             utc_offset_us: row.get(0)?,
             first_t_us: row.get(1)?,
+            last_t_us: row.get(2)?,
         })
     }
 
@@ -252,11 +259,21 @@ impl Library {
         };
 
         // The camera's clock against the flight's GPS time gives a first placement. Camera
-        // clocks are often off by seconds or hours, so it is a starting point, not a result.
+        // clocks are often off by seconds, so it is a starting point, not a result. And when
+        // it puts the video wholly outside the flight (a clock that was never set, a video of
+        // another day), it is no placement at all: the video then starts with the log.
         let created = info.creation_time.as_deref().and_then(parse_rfc3339_utc);
-        let (offset_us, method) = match (created, plan.utc_offset_us) {
-            (Some(created), Some(utc_offset)) => (created - utc_offset, "metadata"),
-            _ => (plan.first_t_us, "none"),
+        let by_clock = match (created, plan.utc_offset_us) {
+            (Some(created), Some(utc_offset)) => Some(created - utc_offset),
+            _ => None,
+        }
+        .filter(|start| {
+            let end = start + (proxy_duration_s * 1e6) as i64;
+            *start <= plan.last_t_us && end >= plan.first_t_us
+        });
+        let (offset_us, method) = match by_clock {
+            Some(start) => (start, "metadata"),
+            None => (plan.first_t_us, "none"),
         };
 
         let conn = self.catalog().connection();
@@ -375,6 +392,20 @@ impl Library {
             .video_rows("v.file_id = ?", file_id)?
             .into_iter()
             .next())
+    }
+
+    /// Undoes placements from a camera's clock that put a video wholly outside its flight.
+    /// Earlier builds accepted those; a video of another day then sat days off the timeline.
+    pub(crate) fn drop_impossible_placements(&self) -> Result<()> {
+        self.catalog().connection().execute(
+            "UPDATE videos SET offset_us = f.first_t_us, sync_method = 'none'
+             FROM flights f
+             WHERE f.flight_id = videos.flight_id AND videos.sync_method = 'metadata'
+               AND (videos.offset_us > f.last_t_us
+                    OR videos.offset_us + CAST(videos.duration_s * 1e6 AS BIGINT) < f.first_t_us)",
+            [],
+        )?;
+        Ok(())
     }
 
     /// Places a video on its flight's timeline by hand: `offset_us` is the log time at which

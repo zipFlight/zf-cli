@@ -65,6 +65,7 @@ impl Library {
             catalog,
         };
         library.backfill_alt_previews()?;
+        library.drop_impossible_placements()?;
         Ok(library)
     }
 

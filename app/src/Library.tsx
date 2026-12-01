@@ -41,6 +41,7 @@ export default function Library(props: {
   library: LibraryInfo;
   copyLogs: boolean;
   streetMap: boolean;
+  proxyHeight: number;
   onLibraryChanged: () => void;
 }) {
   const [filter, setFilter] = useState<FlightFilter>({});
@@ -164,7 +165,7 @@ export default function Library(props: {
   if (replay) {
     return (
       <ErrorBoundary what="The replay" onLeave={() => setReplay(null)} leaveLabel="Back to the library">
-        <Replay flightId={replay} copyVideos={copyLogs} onBack={() => setReplay(null)}
+        <Replay flightId={replay} copyVideos={copyLogs} proxyHeight={props.proxyHeight} onBack={() => setReplay(null)}
           onChanged={() => { load(); onLibraryChanged(); }} />
       </ErrorBoundary>
     );

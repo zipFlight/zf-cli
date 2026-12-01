@@ -69,11 +69,12 @@ guesses, not commitments. Total: about 14 weeks.
 
 | Item | Status |
 |---|---|
-| `zf-media`: probe, playback copy (H.264, at most 720 high, keyframe every second, no B-frames, frames kept at their own times), thumbnail; progress and cancel | Done; tested against ffmpeg 6.1 here, version switch for 4.4 covered by a unit test only |
+| `zf-media`: probe, playback copy (H.264, scaled down to a chosen height, 1080 by default, keyframe every second, no B-frames, frames kept at their own times), thumbnail; progress and cancel | Done; tested against ffmpeg 6.1 here, version switch for 4.4 covered by a unit test only |
 | Videos in the library: schema version 4, attach in two phases (encode without holding the library, then record), placement on the timeline, detach, kept across `--reimport`; `zf video` | Done, tested |
-| First placement from the camera's clock against the flight's GPS time | Done; flights without GPS time start the video with the log until it is placed by hand |
+| First placement from the camera's clock against the flight's GPS time | Done; a clock that puts the video wholly outside the flight is not believed; flights without GPS time start the video with the log until it is placed by hand |
 | Replay page: video, shared clock, scrubber with video extent and event ticks, plots with playback line and click-to-seek, event list with seek, speed, keyboard | Done in a first form; checked in a browser on sample data |
 | Placing a video by hand: nudges and "Picture is now" | Done; stands in for M4's automatic sync |
+| Video thumbnail with a play mark as the flight's picture in table and cards | Done |
 | Plot stack with presets, field picker, zoom and pan, `series_get` | Open; the replay shows the canonical overview signals only |
 | Map marker with heading, follow mode; mode bands on the timeline; several videos per flight in the player; resizable panes | Open |
 

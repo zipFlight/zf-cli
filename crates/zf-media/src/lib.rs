@@ -7,7 +7,7 @@
 //!
 //! Why a playback copy ("proxy") at all: cameras write what suits them (fragmented files,
 //! long gaps between keyframes, H.265, odd frame rates), and a webview seeks badly or not at
-//! all in such files. The proxy is H.264 at 720p or less with a keyframe every second and no
+//! all in such files. The proxy is H.264, by default at most 1080 pixels high, with a keyframe every second and no
 //! B-frames, which every webview plays and seeks to the frame (decision 0001). Replay always
 //! uses the proxy; the original is kept for export.
 
@@ -289,10 +289,15 @@ fn version_at_least(banner: &str, major: u32, minor: u32) -> bool {
     }
 }
 
-/// Longest side of the playback copy's picture is scaled down to fit this height.
-pub const PROXY_MAX_HEIGHT: u32 = 720;
+/// Height the playback copy is scaled down to when nothing else is asked for. Full HD plays
+/// and seeks well in the webviews tested (decision 0001); larger pictures are a matter of the
+/// machine.
+pub const PROXY_DEFAULT_HEIGHT: u32 = 1080;
 
 /// Makes the playback copy of `source` at `dest` (an `.mp4`).
+///
+/// The picture is scaled down to `max_height` when it is taller, keeping its shape, and never
+/// enlarged; `0` keeps its size.
 ///
 /// `progress` is called with the fraction done, 0 to 1, as encoding goes on; it needs
 /// `duration_s`, the source's length, to know. The file appears at `dest` only when it is
@@ -302,12 +307,18 @@ pub fn make_proxy(
     source: &Path,
     dest: &Path,
     duration_s: f64,
+    max_height: u32,
     progress: &mut dyn FnMut(f64),
     cancel: &CancelToken,
 ) -> Result<()> {
     let part = dest.with_extension("part");
     // Even dimensions (H.264 needs them), never enlarged.
-    let scale = format!("scale=-2:'min({PROXY_MAX_HEIGHT},trunc(ih/2)*2)'");
+    let limit = if max_height == 0 {
+        u32::MAX
+    } else {
+        max_height / 2 * 2
+    };
+    let scale = format!("scale=-2:'min({limit},trunc(ih/2)*2)'");
     let mut child = Command::new(&tools.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i"])
         .arg(source)

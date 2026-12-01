@@ -303,11 +303,18 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .replay { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .replay-head { display: flex; gap: 0.8rem; align-items: center; padding: 0.5rem 1rem; }
 .mode-now { padding: 0.1rem 0.6rem; border-radius: 999px; border: 1px solid var(--axis); font-size: 0.86rem; }
-.replay-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 1rem; padding: 0 1rem 1rem; }
+.replay-body { flex: 1; min-height: 0; display: flex; padding: 0 1rem 1rem; }
+.replay-left { flex: 1; min-width: 0; padding-right: 0.6rem; }
+.replay-right { flex: none; }
+.replay-body > .resizer { border-left: none; background: transparent; border-radius: 4px; margin-right: 0.4rem; position: relative; }
+.replay-body > .resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--line); }
+.replay-body > .resizer:hover::before, .replay-body > .resizer.dragging::before, .replay-body > .resizer:focus-visible::before { background: var(--series); }
 .replay-left, .replay-right { min-height: 0; overflow: auto; }
 .replay-right { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.8rem; }
 .stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; max-height: 56vh; width: 100%; display: grid; place-items: center; }
-.stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* Placed, not laid out: the picture then fits the stage whatever its own size is. Left to
+   the layout, some webviews show it at its full size and cut off what does not fit. */
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .stage-note { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 0.6rem; align-items: center; justify-content: center; color: #cfcfcf; text-align: center; padding: 1rem; }
 .stage-note .muted { color: #9c9c9c; }
 .stage-note progress { width: 16rem; accent-color: var(--series); }
@@ -327,3 +334,19 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .replay-events li.current { background: var(--selected); border-radius: 4px; }
 .replay-events .when { text-align: right; padding-right: 0.4rem; font-variant-numeric: tabular-nums; }
 .plot .now { stroke: var(--ink); stroke-width: 1.5; }
+
+@media (max-width: 900px) {
+  .replay-body { display: block; overflow: auto; }
+  .replay-left, .replay-right { overflow: visible; padding-right: 0; }
+  .replay-right { width: auto !important; margin-top: 1rem; }
+  .replay-body > .resizer { display: none; }
+}
+.thumb.video { position: relative; display: block; overflow: hidden; background: #000; border-color: var(--axis); }
+.thumb.video img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumb.video.wide { width: 100%; aspect-ratio: 2; }
+.card .thumb.video { margin-bottom: 0.3rem; }
+.thumb.video .play-mark {
+  position: absolute; right: 3px; bottom: 3px; padding: 0 0.3rem; border-radius: 4px;
+  font-size: 0.68rem; line-height: 1.5; color: #fff; background: rgba(0, 0, 0, 0.65);
+}
+.thumb.video.wide .play-mark { right: 8px; bottom: 8px; font-size: 0.86rem; padding: 0.1rem 0.5rem; }

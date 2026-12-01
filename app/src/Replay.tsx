@@ -14,6 +14,7 @@ import { OverviewPlot } from "./widgets";
 
 const SIGNALS = ["alt_rel", "batt_v", "throttle", "speed", "roll", "pitch"];
 const RATES = [0.5, 1, 2, 4, 8];
+const PLOTS_MIN = 300;
 const EVENT_ICON: Record<EventRow["kind"], string> = {
   mode: "◆", arm: "▶", disarm: "■", failsafe: "▲", error: "●", crash: "✖", message: "·", marker: "⚑",
 };
@@ -25,7 +26,14 @@ function preciseClock(seconds: number): string {
   return `${sign}${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 }
 
-export default function Replay(props: { flightId: string; copyVideos: boolean; onBack: () => void; onChanged: () => void }) {
+export default function Replay(props: {
+  flightId: string;
+  copyVideos: boolean;
+  /** Height the playback copy is scaled down to; 0 keeps the video's size. */
+  proxyHeight: number;
+  onBack: () => void;
+  onChanged: () => void;
+}) {
   const { flightId } = props;
   const [flight, setFlight] = useState<FlightDetail | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -40,6 +48,42 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
   const [progress, setProgress] = useState<VideoProgress | null>(null);
   const [allEvents, setAllEvents] = useState(false);
   const videoEl = useRef<HTMLVideoElement>(null);
+
+  // Width of the plots column; the bar between the columns changes it.
+  const body = useRef<HTMLDivElement>(null);
+  const [plotsWidth, setPlotsWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("zf.replayPlotsWidth"));
+      return saved >= PLOTS_MIN ? saved : 480;
+    } catch {
+      return 480;
+    }
+  });
+  const [dragging, setDragging] = useState(false);
+  // The room for the plots is known only once the page is on screen, and changes with the window.
+  const [, remeasure] = useState(0);
+  const loaded = flight !== null;
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => remeasure((n) => n + 1));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loaded]);
+  // The plots may take most of the page but always leave the video a usable strip.
+  const clampWidth = (w: number) => {
+    const room = (body.current?.clientWidth ?? 1200) - 340;
+    return Math.round(Math.max(PLOTS_MIN, Math.min(w, Math.max(PLOTS_MIN, room))));
+  };
+  const resizeTo = (w: number) => {
+    const width = clampWidth(w);
+    setPlotsWidth(width);
+    try {
+      localStorage.setItem("zf.replayPlotsWidth", String(width));
+    } catch {
+      // The width then lasts until the app is closed.
+    }
+  };
 
   const load = useCallback(() => {
     return Promise.all([api.flight(flightId), api.events(flightId), api.overview(flightId, SIGNALS, 1200)])
@@ -56,11 +100,16 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
 
   // One video is shown at a time: the first. More than one per flight is stored but not yet
   // switchable here.
-  const video: VideoRow | null = flight?.videos[0] ?? null;
+  const video: VideoRow | null = flight?.video_list[0] ?? null;
   const duration = flight?.duration_s ?? 0;
   /** Flight time at which the video starts and ends. */
   const videoStart = video && flight ? (video.offset_us - flight.first_t_us) / 1e6 : 0;
-  const videoEnd = video ? videoStart + video.duration_s : 0;
+  // What the player says the file's length is can be a frame short of what was measured when
+  // it was attached. The shorter of the two is where the video ends: past it the player has
+  // nothing to show, and asking it to play again would only flash its last frame.
+  const [playerLength, setPlayerLength] = useState<number | null>(null);
+  const videoLength = video ? Math.min(video.duration_s, playerLength ?? Infinity) : 0;
+  const videoEnd = video ? videoStart + videoLength - 0.05 : 0;
   const covers = useCallback(
     (time: number) => video !== null && !videoFailed && time >= videoStart && time < videoEnd,
     [video, videoFailed, videoStart, videoEnd],
@@ -69,6 +118,7 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
   useEffect(() => {
     setVideoFailed(false);
     setVideoUrl(null);
+    setPlayerLength(null);
     if (video) fileUrl(video.proxy_path).then(setVideoUrl);
   }, [video?.file_id, video?.proxy_path]);
 
@@ -89,7 +139,7 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
       const dt = ((now - last) / 1000) * rate;
       last = now;
       let next: number;
-      if (el && covers(t) && el.readyState >= 2) {
+      if (el && covers(t) && el.readyState >= 2 && !el.ended) {
         el.playbackRate = rate;
         if (el.paused) {
           el.currentTime = Math.max(0, t - videoStart);
@@ -135,6 +185,7 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target.tagName)) return;
+      if (target.getAttribute("role") === "separator" || target.getAttribute("role") === "slider") return;
       if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p); }
       if (e.key === "ArrowLeft") seek(live.current.t - (e.shiftKey ? 10 : 1));
       if (e.key === "ArrowRight") seek(live.current.t + (e.shiftKey ? 10 : 1));
@@ -163,7 +214,7 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
       if (paths.length === 0) return;
       setFailure(null);
       setProgress({ job_id: 0, flight_id: flightId, done: 0, total: paths.length, current: paths[0], fraction: 0 });
-      api.attachVideos(flightId, paths, !props.copyVideos).catch((err) => {
+      api.attachVideos(flightId, paths, !props.copyVideos, props.proxyHeight).catch((err) => {
         setProgress(null);
         setFailure(errorText(err));
       });
@@ -237,13 +288,17 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
       </div>
       {failure && <p className="error banner">{failure}</p>}
 
-      <div className="replay-body">
+      <div className={`replay-body ${dragging ? "resizing" : ""}`} ref={body}>
         <div className="replay-left">
           <div className="stage">
             {video && videoUrl && !videoFailed ? (
               <>
                 <video ref={videoEl} src={videoUrl} muted={!video.has_audio} playsInline preload="auto"
                   style={{ visibility: covers(t) ? "visible" : "hidden" }}
+                  onLoadedMetadata={(e) => {
+                    const length = e.currentTarget.duration;
+                    if (Number.isFinite(length) && length > 0) setPlayerLength(length);
+                  }}
                   onError={() => setVideoFailed(true)} />
                 {!covers(t) && (
                   <div className="stage-note">
@@ -310,6 +365,9 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
                 title="Keep the picture shown now and say it belongs to the flight time shown now">
                 Picture is now
               </button>
+              {Math.abs(start) > 0.05 && (
+                <button className="link" onClick={() => place(0)} title="Start the video where the log starts">Reset</button>
+              )}
               <span className="spacer" />
               <span className="muted small">{video.name} · {video.width}×{video.height} · {video.fps.toFixed(1)} fps</span>
               <button className="link" onClick={removeVideo}>Detach</button>
@@ -330,7 +388,26 @@ export default function Replay(props: { flightId: string; copyVideos: boolean; o
           </button>
         </div>
 
-        <div className="replay-right">
+        <div className={`resizer ${dragging ? "dragging" : ""}`} role="separator" aria-orientation="vertical"
+          aria-label="Width of the plots" aria-valuenow={plotsWidth} tabIndex={0}
+          title="Drag to resize; double-click to reset"
+          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setDragging(true); }}
+          onPointerMove={(e) => {
+            if (!dragging || !body.current) return;
+            // The plots column ends at the body's right edge, inside its padding.
+            const box = body.current.getBoundingClientRect();
+            const padding = parseFloat(getComputedStyle(body.current).paddingRight) || 0;
+            resizeTo(box.right - padding - e.clientX);
+          }}
+          onPointerUp={() => setDragging(false)}
+          onPointerCancel={() => setDragging(false)}
+          onDoubleClick={() => resizeTo(480)}
+          onKeyDown={(e) => {
+            // The stop is for the page's own arrow keys, which step through the flight.
+            if (e.key === "ArrowLeft") { e.stopPropagation(); resizeTo(plotsWidth + 40); }
+            if (e.key === "ArrowRight") { e.stopPropagation(); resizeTo(plotsWidth - 40); }
+          }} />
+        <div className="replay-right" style={{ width: clampWidth(plotsWidth) }}>
           {plots.map((p) => (
             <OverviewPlot key={p.signal} title={p.title} unit={p.unit} digits={p.digits} t={overview!.t_s} values={p.values}
               events={events} cursor={hover} onCursor={setHover} now={t} onPick={seek} />

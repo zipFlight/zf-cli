@@ -3,6 +3,8 @@
 // in `npm run dev` opened in a browser, the same functions answer from sample data, so the
 // screens can be worked on without building the app.
 
+import { useEffect, useState } from "react";
+
 export type AppInfo = {
   name: string;
   version: string;
@@ -42,6 +44,9 @@ export type FlightRow = {
   tags: string[];
   /** Height above the start in metres at evenly spaced times; for flights without a track. */
   alt_preview: (number | null)[] | null;
+  /** Number of videos attached, and a frame of the first as a path inside the library folder. */
+  videos: number;
+  video_thumb: string | null;
 };
 export type TagRow = { tag: string; flights: number };
 export type FlightDetail = FlightRow & {
@@ -56,7 +61,7 @@ export type FlightDetail = FlightRow & {
   imported_at: string;
   files: { role: string; name: string | null; orig_path: string | null; bytes: number | null; linked: boolean }[];
   series: { msg_type: string; rows: number; rate_hz: number | null; fields: number }[];
-  videos: VideoRow[];
+  video_list: VideoRow[];
 };
 export type VideoRow = {
   file_id: string;
@@ -172,8 +177,9 @@ export const api = {
     call<Overview>("flight_overview", { flightId, signals, buckets }),
   importPaths: (paths: string[], options: ImportOptions) => call<number>("import_paths", { paths, options }),
   cancelJob: (jobId: number) => call<void>("job_cancel", { jobId }),
-  attachVideos: (flightId: string, paths: string[], link: boolean) =>
-    call<number>("video_attach", { flightId, paths, link }),
+  /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */
+  attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number) =>
+    call<number>("video_attach", { flightId, paths, link, maxHeight }),
   setVideoOffset: (fileId: string, offsetUs: number) =>
     call<VideoRow>("video_set_offset", { fileId, offsetUs: Math.round(offsetUs) }),
   removeVideo: (fileId: string) => call<void>("video_remove", { fileId }),
@@ -218,6 +224,30 @@ export async function fileUrl(path: string): Promise<string> {
   if (!inDesktopApp) return path;
   const { convertFileSrc } = await import("@tauri-apps/api/core");
   return convertFileSrc(path);
+}
+
+let libraryRoot = "";
+/** Tells this module where the open library is, so that paths inside it can be resolved. */
+export function setLibraryRoot(root: string): void {
+  libraryRoot = root;
+}
+
+/** The address of a file given by its path inside the library folder; `null` until known. */
+export function useLibraryFileUrl(relative: string | null): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    setUrl(null);
+    if (relative) {
+      // Sample data outside the app gives addresses that are usable as they are.
+      const path = relative.startsWith("/") ? relative : `${libraryRoot.replace(/[\\/]+$/, "")}/${relative}`;
+      fileUrl(path).then((u) => current && setUrl(u));
+    }
+    return () => {
+      current = false;
+    };
+  }, [relative]);
+  return url;
 }
 
 export async function pickFolder(): Promise<string | null> {

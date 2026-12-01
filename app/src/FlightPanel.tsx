@@ -98,7 +98,7 @@ export default function FlightPanel(props: {
       </p>
       <div className="row">
         <button className="primary" onClick={props.onReplay} title="Play the flight back: video, plots and events on one clock">
-          ▶ Replay{flight.videos.length > 0 ? " with video" : ""}
+          ▶ Replay{flight.videos > 0 ? " with video" : ""}
         </button>
         <Stars value={flight.rating} onChange={(rating) => save({ rating })} />
         <Badges f={flight} />

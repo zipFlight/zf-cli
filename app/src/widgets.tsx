@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { EventRow, FlightRow } from "./api";
+import { useLibraryFileUrl, type EventRow, type FlightRow } from "./api";
 import { clock } from "./format";
 
 /** The flight's ground track as a small drawing; north is up. */
@@ -89,8 +89,27 @@ export function HeightThumb(props: { values: (number | null)[]; size?: number; w
 }
 
 /** The picture that stands for a flight: its track, else its height profile, else a blank. */
-export function FlightThumb(props: { f: Pick<FlightRow, "track_preview" | "alt_preview">; size?: number; wide?: boolean }) {
+export function FlightThumb(props: {
+  f: Pick<FlightRow, "track_preview" | "alt_preview" | "videos" | "video_thumb">;
+  size?: number;
+  wide?: boolean;
+}) {
   const { f, ...rest } = props;
+  const picture = useLibraryFileUrl(f.video_thumb);
+  const [broken, setBroken] = useState<string | null>(null);
+  // A flight with video shows a frame of it, marked as playable; that says "there is video
+  // here" at a glance. Until the picture has loaded, and if it cannot be, the drawing stands in.
+  if (picture && broken !== picture) {
+    const size = rest.size ?? 44;
+    const [width, height] = rest.wide ? [size, size / 2] : [size, size];
+    const label = f.videos > 1 ? `${f.videos} videos attached` : "Video attached";
+    return (
+      <span className={`thumb video ${rest.wide ? "wide" : ""}`} style={rest.wide ? undefined : { width, height }} title={label}>
+        <img src={picture} alt={label} width={width} height={height} onError={() => setBroken(picture)} />
+        <span className="play-mark" aria-hidden>▶{f.videos > 1 ? ` ${f.videos}` : ""}</span>
+      </span>
+    );
+  }
   if ((!f.track_preview || f.track_preview.length < 2) && f.alt_preview) return <HeightThumb values={f.alt_preview} {...rest} />;
   return <TrackThumb points={f.track_preview} {...rest} />;
 }

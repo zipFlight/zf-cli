@@ -46,6 +46,10 @@ pub struct FlightRow {
     /// Height above the start in metres at evenly spaced times over the flight, null where
     /// unknown. For a thumbnail when there is no track.
     pub alt_preview: Option<serde_json::Value>,
+    /// Number of videos attached.
+    pub videos: i64,
+    /// A frame of the first video, as a path relative to the library folder.
+    pub video_thumb: Option<String>,
 }
 
 /// Which flights to list. Every condition that is set must hold.
@@ -162,6 +166,7 @@ pub struct FlightDetail {
     pub files: Vec<FileRow>,
     pub series: Vec<SeriesRow>,
     /// Filled in by [`Library::flight`]; the catalog alone does not know absolute paths.
+    #[serde(rename = "video_list")]
     pub videos: Vec<crate::video::VideoRow>,
 }
 
@@ -220,7 +225,11 @@ const FLIGHT_COLUMNS: &str = "f.flight_id, f.title, f.vehicle_id, v.name,
     coalesce(b.failsafes, 0), coalesce(b.errors, 0), coalesce(b.crashes, 0),
     coalesce(b.markers, 0), f.rating, f.location, f.track_preview, f.dir,
     (SELECT string_agg(t.tag, chr(31) ORDER BY lower(t.tag)) FROM flight_tags t
-     WHERE t.flight_id = f.flight_id), f.alt_preview";
+     WHERE t.flight_id = f.flight_id), f.alt_preview,
+    (SELECT count(*) FROM videos x WHERE x.flight_id = f.flight_id),
+    (SELECT f.dir || '/' || x.thumb_path FROM videos x
+     WHERE x.flight_id = f.flight_id AND x.thumb_path IS NOT NULL
+     ORDER BY x.offset_us, x.file_id LIMIT 1)";
 const FLIGHT_FROM: &str = "FROM flights f
     LEFT JOIN vehicles v USING (vehicle_id)
     LEFT JOIN flight_badges b USING (flight_id)";
@@ -257,6 +266,8 @@ fn flight_row(r: &duckdb::Row) -> duckdb::Result<FlightRow> {
             .get::<_, Option<String>>(22)?
             .and_then(|json| serde_json::from_str(&json).ok())
             .filter(|v: &serde_json::Value| v.as_array().is_some_and(|a| !a.is_empty())),
+        videos: r.get(23)?,
+        video_thumb: r.get(24)?,
     })
 }
 
@@ -433,15 +444,15 @@ impl Catalog {
         };
         let mut detail = FlightDetail {
             row: flight_row(r)?,
-            notes: r.get(23)?,
-            firmware: r.get(24)?,
-            autopilot: r.get(25)?,
-            config_id: r.get(26)?,
-            first_t_us: r.get(27)?,
-            last_t_us: r.get(28)?,
-            messages: r.get(29)?,
-            skipped_bytes: r.get(30)?,
-            imported_at: r.get(31)?,
+            notes: r.get(25)?,
+            firmware: r.get(26)?,
+            autopilot: r.get(27)?,
+            config_id: r.get(28)?,
+            first_t_us: r.get(29)?,
+            last_t_us: r.get(30)?,
+            messages: r.get(31)?,
+            skipped_bytes: r.get(32)?,
+            imported_at: r.get(33)?,
             files: Vec::new(),
             series: Vec::new(),
             videos: Vec::new(),

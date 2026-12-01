@@ -61,8 +61,8 @@ for (let i = 0; i < 24; i++) {
 // Videos per flight. `/sample.mp4` only plays when such a file is served next to the page.
 const videos: Record<string, VideoRow[]> = {};
 const sampleVideo = (flightId: string, n: number): VideoRow => ({
-  file_id: `v${flightId}${n}`, flight_id: flightId, name: "dvr.mp4", duration_s: 60, width: 1280, height: 720, fps: 30,
-  codec: "h264", has_audio: false, offset_us: 20e6, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
+  file_id: `v${flightId}${n}`, flight_id: flightId, name: n === 0 ? "dvr.mp4" : `dvr-${n + 1}.mp4`, duration_s: 60, width: 1280, height: 720, fps: 30,
+  codec: "h264", has_audio: false, offset_us: 20e6 + n * 75e6, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
   thumb_path: null, original_in_library: true,
 });
 
@@ -112,6 +112,12 @@ function events(f: FlightRow): EventRow[] {
     e(0, "message", 0, "MatekH743 001C003B 32335106 35363935"),
     e(0.1, "mode", 0, "AltHold", "mode.althold"),
   ];
+  if (f.track_preview && end > 300) {
+    list.push(e(end * 0.2, "mode", 0, "Loiter", "mode.loiter"));
+    list.push(e(end * 0.45, "mode", 0, "Auto", "mode.auto"));
+    list.push(e(end * 0.8, "mode", 0, "Loiter", "mode.loiter"));
+    list.push(e(end * 0.9, "mode", 0, "RTL", "mode.rtl"));
+  }
   if (f.failsafes > 0) {
     list.push(e(end - 11, "failsafe", 2, "Battery failsafe", "failsafe.battery"));
     list.push(e(end - 11, "error", 2, "Flight mode change failed: RTL", "mode.change_failed"));

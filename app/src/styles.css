@@ -423,3 +423,18 @@ kbd { font: inherit; font-size: 0.9em; border: 1px solid currentColor; border-ra
 .craft-marker .dot { display: none; }
 .craft-marker.no-heading .arrow { display: none; }
 .craft-marker.no-heading .dot { display: block; }
+
+/* Flight modes along the timeline: colour says which stretches are the same mode, the name says which. */
+.mode-bands { position: relative; height: 18px; margin-bottom: 3px; cursor: pointer; touch-action: none; }
+.mode-band { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-right: 2px solid var(--page); border-radius: 3px;
+  overflow: hidden; font-size: 0.72rem; line-height: 18px; color: var(--ink); background: var(--line); border-bottom: 3px solid var(--axis); }
+.mode-band span { padding: 0 0.3rem; white-space: nowrap; pointer-events: none; }
+.mode-band.current { font-weight: 600; }
+.mode-band.s1 { background: color-mix(in srgb, var(--s1) 22%, var(--page)); border-bottom-color: var(--s1); }
+.mode-band.s2 { background: color-mix(in srgb, var(--s2) 22%, var(--page)); border-bottom-color: var(--s2); }
+.mode-band.s3 { background: color-mix(in srgb, var(--s3) 22%, var(--page)); border-bottom-color: var(--s3); }
+.mode-band.s4 { background: color-mix(in srgb, var(--s4) 22%, var(--page)); border-bottom-color: var(--s4); }
+.mode-band.s5 { background: color-mix(in srgb, var(--s5) 22%, var(--page)); border-bottom-color: var(--s5); }
+.mode-band.s6 { background: color-mix(in srgb, var(--s6) 22%, var(--page)); border-bottom-color: var(--s6); }
+.scrub-video.other { opacity: 0.45; }
+.placement select { max-width: 16rem; }

@@ -40,6 +40,8 @@ export type FlightRow = {
   track_preview: [number, number][] | null;
   dir: string;
   tags: string[];
+  /** Height above the start in metres at evenly spaced times; for flights without a track. */
+  alt_preview: (number | null)[] | null;
 };
 export type TagRow = { tag: string; flights: number };
 export type FlightDetail = FlightRow & {
@@ -81,6 +83,8 @@ export type FlightFilter = {
   flags?: string[];
   tags?: string[];
   min_rating?: number;
+  /** West, south, east, north in degrees. */
+  bbox?: [number, number, number, number];
 };
 export type SortKey = "start" | "title" | "duration" | "distance" | "max_alt" | "imported";
 export type FlightSort = { by: SortKey; descending: boolean };

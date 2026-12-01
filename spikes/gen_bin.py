@@ -73,8 +73,8 @@ def second_chunk(mid, name, fmt, cols, rate, instances, sec, rng):
     elif name == "GPS":
         a["Status"], a["NSats"], a["HDop"], a["GWk"] = 3, 16, 70, 2394
         a["GMS"] = (380_000_000 + t * 1000).astype(np.uint32)
-        a["Lat"] = ((36.7213 + 40 * np.sin(w) / 111_320) * 1e7).astype(np.int32)
-        a["Lng"] = ((-4.4214 + 40 * np.cos(w) / 89_000) * 1e7).astype(np.int32)
+        a["Lat"] = ((45.0 + 40 * np.sin(w) / 111_320) * 1e7).astype(np.int32)
+        a["Lng"] = ((7.0 + 40 * np.cos(w) / 89_000) * 1e7).astype(np.int32)
         a["Alt"] = ((30 + 0.01 * t) * 100).astype(np.int32)
         a["Spd"] = 8.4; a["GCrs"] = (np.degrees(w) + 90) % 360
     return a.tobytes()

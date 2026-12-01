@@ -34,6 +34,7 @@ export default function App() {
   const [failure, setFailure] = useState<string | null>(null);
   const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
   const [path, setPath] = useState("");
+  const [streetMap, setStreetMap] = useStored("zf.streetMap", false);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [units, setUnitsState] = useState<Units>(currentUnits);
   const chooseUnits = (u: Units) => {
@@ -133,6 +134,18 @@ export default function App() {
               <select value={units} onChange={(e) => chooseUnits(e.target.value as Units)} aria-label="Units">
                 {UNIT_CHOICES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
               </select>
+              <h3>Map</h3>
+              <label className="check">
+                <input type="checkbox" checked={streetMap} onChange={(e) => setStreetMap(e.target.checked)} />
+                Show a street map behind the tracks
+              </label>
+              <p className="muted small">
+                Off: tracks are drawn to scale on a plain surface and ZipFlight makes no network requests.
+                On: map pictures are loaded from OpenFreeMap (tiles.openfreemap.org), a free service built on
+                OpenStreetMap, as you look around. That server then sees your internet address and which area
+                you are viewing; your flights and tracks are not sent. Without a connection the map falls back to
+                tracks only.
+              </p>
               <h3>Importing</h3>
               <label className="check">
                 <input type="checkbox" checked={copyLogs} onChange={(e) => setCopyLogs(e.target.checked)} />
@@ -151,7 +164,7 @@ export default function App() {
           )}
         </div>
       ) : (
-        <Library library={library} copyLogs={copyLogs} onLibraryChanged={refresh} />
+        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} onLibraryChanged={refresh} />
       )}
     </div>
   );

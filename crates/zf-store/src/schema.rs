@@ -5,10 +5,16 @@
 //! inside a transaction, which gets in the way of replacing a flight's rows in one go.
 
 /// Version written by this build.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Every schema step, oldest first. A new library runs them all; an older one runs what it lacks.
-pub const MIGRATIONS: &[(i32, &str)] = &[(1, SCHEMA_V1), (2, SCHEMA_V2)];
+pub const MIGRATIONS: &[(i32, &str)] = &[(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)];
+
+/// Version 3: a small height profile per flight, for list thumbnails of flights without a GPS
+/// track. Filled in when a flight is imported, and for older flights when the library is opened.
+pub const SCHEMA_V3: &str = r#"
+ALTER TABLE flights ADD COLUMN alt_preview VARCHAR;    -- JSON array of metres, null where unknown
+"#;
 
 /// Version 2: where a flight's start time came from. Flights without GPS time can now carry a
 /// date taken from the file's path or given by the user.

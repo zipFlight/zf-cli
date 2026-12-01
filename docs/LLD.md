@@ -88,7 +88,8 @@ is the reference where it differs from the draft below. The differences:
 - `videos` and `jobs` are not created yet; they arrive with M3 and M2.
 - Schema changes are numbered steps in `schema.rs` (`MIGRATIONS`). Opening a library applies the
   steps it lacks, each in its own transaction; a library from a newer build is refused.
-  Version 2 added `flights.start_source`.
+  Version 2 added `flights.start_source`; version 3 added `flights.alt_preview` (64 mean heights
+  over the flight as JSON, for thumbnails of flights without a track).
 - Distance and top speed count only while armed, so GPS wander on the ground is left out.
 
 ```sql
@@ -483,13 +484,19 @@ Types are defined once in Rust and exported to TypeScript with `specta` and `tau
 function per command that the screens call. The commands marked "built" below exist.)
 
 Built in M2: `app_info`, `library_open`, `library_info`, `flights_list` (filter `text`,
-`vehicle_id`, `date_from`, `date_to`, `flags`, `tags`, `min_rating`; sort `by`, `descending`; no paging
+`vehicle_id`, `date_from`, `date_to`, `flags`, `tags`, `min_rating`, `bbox` as west, south, east, north; sort `by`, `descending`; no paging
 yet), `vehicles_list`, `tags_list`, `flight_get`, `events_list` (`min_severity`), `flight_update` (title,
 notes, location, rating, tags as the complete new set), `flight_delete`, `flight_overview` (canonical signals averaged into N
 buckets over the flight, as JSON), `import_paths` (files or folders; options `link`, `date`,
 `reimport`), `job_cancel`. Events: `job://progress {job_id, done, total, current}`,
 `job://done {job_id, imported, already_there, dated, undated, failed[], cancelled, flight_ids}`,
 `library://changed`. Errors are `{code, message}`.
+
+**Network.** The app makes no network requests unless the user turns on "Show a street map behind
+the tracks". Then MapLibre GL loads style, glyphs and vector tiles from
+`https://tiles.openfreemap.org` (the only host the content security policy allows). That server
+sees the client's address and the area viewed; no flight data is sent. Offline, or with the
+switch off, the map is the tracks on a plain surface.
 
 Outside the desktop shell (`npm run dev` in a browser) `api.ts` answers from `mock.ts`, so the
 screens can be worked on and screenshotted without building the app.

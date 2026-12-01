@@ -259,6 +259,8 @@ impl Library {
             let _ = std::fs::remove_dir_all(&final_dir);
             return Err(err);
         }
+        // A thumbnail is not worth failing an import over; opening the library tries again.
+        let _ = self.refresh_alt_preview(flight_id);
         Ok((
             log_summary.messages,
             log_summary.skipped_bytes,

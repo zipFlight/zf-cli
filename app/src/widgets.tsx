@@ -39,6 +39,62 @@ export function TrackThumb(props: { points: [number, number][] | null; size?: nu
   );
 }
 
+/**
+ * Height over time, for a flight that has no GPS track. Drawn as a filled profile standing on a
+ * baseline, in another colour and on another background than a track, so the two kinds of
+ * thumbnail are not mistaken for each other.
+ */
+export function HeightThumb(props: { values: (number | null)[]; size?: number; wide?: boolean }) {
+  const { values, size = 44 } = props;
+  const [width, height] = props.wide ? [size, size / 2] : [size, size];
+  const shape = useMemo(() => {
+    const present = values.filter((v): v is number => v != null);
+    if (present.length < 2) return null;
+    const lo = Math.min(0, ...present);
+    const hi = Math.max(lo + 0.5, ...present);
+    const pad = props.wide ? 12 : 4;
+    const base = height - pad;
+    const x = (i: number) => pad + (i / (values.length - 1)) * (width - 2 * pad);
+    const y = (v: number) => base - ((v - lo) / (hi - lo)) * (height - 2 * pad);
+    let line = "";
+    let area = "";
+    let from: number | null = null;
+    values.forEach((v, i) => {
+      if (v != null) {
+        line += `${from == null ? "M" : "L"}${x(i).toFixed(1)} ${y(v).toFixed(1)} `;
+        if (from == null) {
+          from = i;
+          area += `M${x(i).toFixed(1)} ${base} `;
+        }
+        area += `L${x(i).toFixed(1)} ${y(v).toFixed(1)} `;
+      }
+      if (from != null && (v == null || i === values.length - 1)) {
+        area += `L${x(v == null ? i - 1 : i).toFixed(1)} ${base} Z `;
+        from = null;
+      }
+    });
+    return { line, area, base, pad, hi };
+  }, [values, width, height, props.wide]);
+  if (!shape) return <div className="thumb empty" style={{ width, height }} title="No GPS track in this log" />;
+  return (
+    <svg className="thumb height" viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img"
+      aria-label="Height over time; this flight has no GPS track">
+      <title>Height over time (no GPS track)</title>
+      <path className="fill" d={shape.area} />
+      <path className="line" d={shape.line} />
+      <line className="ground" x1={shape.pad} x2={width - shape.pad} y1={shape.base} y2={shape.base} />
+      {props.wide && <text x={shape.pad} y={shape.pad + 6}>Height, no GPS</text>}
+    </svg>
+  );
+}
+
+/** The picture that stands for a flight: its track, else its height profile, else a blank. */
+export function FlightThumb(props: { f: Pick<FlightRow, "track_preview" | "alt_preview">; size?: number; wide?: boolean }) {
+  const { f, ...rest } = props;
+  if ((!f.track_preview || f.track_preview.length < 2) && f.alt_preview) return <HeightThumb values={f.alt_preview} {...rest} />;
+  return <TrackThumb points={f.track_preview} {...rest} />;
+}
+
 /** Flags for what went wrong in a flight. Each has an icon and a word, not colour alone. */
 export function Badges(props: {
   f: Pick<FlightRow, "failsafes" | "errors" | "crashes" | "markers">;

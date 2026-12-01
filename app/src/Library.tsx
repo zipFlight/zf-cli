@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   api, errorText, onEvent, onFilesDropped, pickLogs,
   type FlightFilter, type FlightRow, type FlightSort, type JobDone, type JobProgress, type LibraryInfo,
@@ -7,7 +7,11 @@ import {
 } from "./api";
 import FlightPanel from "./FlightPanel";
 import { distance, duration, fixed, height, startText } from "./format";
-import { Badges, Stars, Tags, TrackThumb } from "./widgets";
+import { Badges, FlightThumb, Stars, Tags } from "./widgets";
+
+// The map library is large; it is fetched when the map is first shown.
+const MapView = lazy(() => import("./MapView"));
+type View = "table" | "cards" | "map";
 
 const PANEL_MIN = 340;
 const FLAGS = [
@@ -31,23 +35,30 @@ function name(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-export default function Library(props: { library: LibraryInfo; copyLogs: boolean; onLibraryChanged: () => void }) {
+export default function Library(props: {
+  library: LibraryInfo;
+  copyLogs: boolean;
+  streetMap: boolean;
+  onLibraryChanged: () => void;
+}) {
   const [filter, setFilter] = useState<FlightFilter>({});
   const [sort, setSort] = useState<FlightSort>({ by: "start", descending: true });
   const [flights, setFlights] = useState<FlightRow[] | null>(null);
   const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
   const [tags, setTags] = useState<TagRow[]>([]);
-  const [cards, setCards] = useState(() => {
+  const [view, setView] = useState<View>(() => {
     try {
-      return localStorage.getItem("zf.view") === "cards";
+      const saved = localStorage.getItem("zf.view");
+      return saved === "cards" || saved === "map" ? saved : "table";
     } catch {
-      return false;
+      return "table";
     }
   });
-  const showCards = (on: boolean) => {
-    setCards(on);
+  const cards = view === "cards";
+  const show = (next: View) => {
+    setView(next);
     try {
-      localStorage.setItem("zf.view", on ? "cards" : "table");
+      localStorage.setItem("zf.view", next);
     } catch {
       // The choice then lasts until the app is closed.
     }
@@ -179,11 +190,19 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
               {tag} ×
             </button>
           ))}
+          {filter.bbox && (
+            <button className="chip active" title="Stop filtering by the map area" onClick={() => set({ bbox: undefined })}>
+              Map area ×
+            </button>
+          )}
           {filtered && <button className="link" onClick={() => setFilter({})}>Clear</button>}
           <span className="spacer" />
           <span className="segmented" role="group" aria-label="View">
-            <button className={cards ? "" : "active"} aria-pressed={!cards} onClick={() => showCards(false)}>Table</button>
-            <button className={cards ? "active" : ""} aria-pressed={cards} onClick={() => showCards(true)}>Cards</button>
+            {(["table", "cards", "map"] as View[]).map((v) => (
+              <button key={v} className={view === v ? "active" : ""} aria-pressed={view === v} onClick={() => show(v)}>
+                {v[0].toUpperCase() + v.slice(1)}
+              </button>
+            ))}
           </span>
           {cards && (
             <select value={`${sort.by}:${sort.descending}`} aria-label="Sort"
@@ -209,6 +228,11 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
             <p>Drop flight logs or a folder of them here, or use the buttons above.<br />
               ArduPilot <code>.bin</code> and PX4 <code>.ulg</code> logs are read.</p>
           </div>
+        ) : view === "map" ? (
+          <Suspense fallback={<p className="muted center">Loading the map…</p>}>
+            <MapView flights={flights ?? []} selected={selected} streetMap={props.streetMap} onSelect={setSelected}
+              onUseArea={(bbox) => { set({ bbox }); show("table"); }} />
+          </Suspense>
         ) : cards ? (
           <div className="table-wrap">
             <div className="cards">
@@ -218,7 +242,7 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
                   <div key={f.flight_id} className={`card ${f.flight_id === selected ? "selected" : ""}`} role="button" tabIndex={0}
                     onClick={() => setSelected(f.flight_id)}
                     onKeyDown={(e) => e.key === "Enter" && setSelected(f.flight_id)}>
-                    <TrackThumb points={f.track_preview} size={236} wide />
+                    <FlightThumb f={f} size={236} wide />
                     <div className="card-title">{f.title ?? "Untitled"} <Stars value={f.rating} /></div>
                     <div className="muted small">
                       {start.text}{start.estimated && <span title="Estimated: the log has no GPS time"> ~</span>}
@@ -261,7 +285,7 @@ export default function Library(props: { library: LibraryInfo; copyLogs: boolean
                     <tr key={f.flight_id} className={f.flight_id === selected ? "selected" : ""} tabIndex={0}
                       onClick={() => setSelected(f.flight_id)}
                       onKeyDown={(e) => e.key === "Enter" && setSelected(f.flight_id)}>
-                      <td className="thumb-cell"><TrackThumb points={f.track_preview} /></td>
+                      <td className="thumb-cell"><FlightThumb f={f} /></td>
                       <td className="nowrap">
                         {start.text}
                         {start.estimated && <span className="muted" title="Estimated: the log has no GPS time"> ~</span>}

@@ -158,16 +158,16 @@ fn synthetic_log_with(gps: bool) -> Vec<u8> {
                 .put((250.0 + 100.0 * frac).to_le_bytes());
         }
         if gps && ms % 200 == 0 {
-            // Fly due north at 10 m/s from 36.72 N, 4.42 W.
+            // Fly due north at 10 m/s from 45 N, 7 E.
             let north_m = 10.0 * ms as f64 / 1000.0;
-            let lat = 36.72 + north_m / 111_195.0;
+            let lat = 45.0 + north_m / 111_195.0;
             log.head(12)
                 .put(t.to_le_bytes())
                 .put([0, 3])
                 .put((GPS_MS + ms as u32).to_le_bytes())
                 .put(GPS_WEEK.to_le_bytes())
                 .put(((lat * 1e7).round() as i32).to_le_bytes())
-                .put(((-4.42f64 * 1e7).round() as i32).to_le_bytes())
+                .put(((7.0f64 * 1e7).round() as i32).to_le_bytes())
                 .put((3000i32 + ms as i32 / 10).to_le_bytes()) // 30 m rising to 35 m, centimetres
                 .put(10.0f32.to_le_bytes());
         }
@@ -370,7 +370,7 @@ fn imports_a_log_into_a_library() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert!((lat - (36.72 + 20.0 / 111_195.0)).abs() < 1e-6, "{lat}");
+    assert!((lat - (45.0 + 20.0 / 111_195.0)).abs() < 1e-6, "{lat}");
     assert!((speed - 10.0).abs() < 1e-6);
     assert!((volt - 8.2).abs() < 1e-3, "{volt}");
 

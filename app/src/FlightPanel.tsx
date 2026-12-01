@@ -114,6 +114,9 @@ export default function FlightPanel(props: {
       {flight.track_preview && (
         <div className="track-large"><TrackThumb points={flight.track_preview} size={372} wide /></div>
       )}
+      {!flight.track_preview && (
+        <p className="muted small">This log has no GPS track, so there is no map, distance or ground speed for it.</p>
+      )}
 
       {overview && plots.length > 0 && (
         <section>

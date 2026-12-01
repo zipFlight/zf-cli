@@ -16,33 +16,39 @@ function row(p: Partial<FlightRow> & { flight_id: string }): FlightRow {
     title: null, vehicle_id: "v4c2f8da305a0", vehicle: "MatekH743", start_utc: null, start_source: null,
     duration_s: 0, armed_s: null, distance_m: null, max_alt_m: null, max_speed_ms: null,
     batt_used_mah: null, batt_min_v: null, failsafes: 0, errors: 0, crashes: 0, markers: 0,
-    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, tags: [], ...p,
+    rating: null, location: null, track_preview: null, dir: `flights/2026/${p.flight_id}`, tags: [], alt_preview: null, ...p,
   };
 }
 
+const profile = (top: number, wobble: number) =>
+  Array.from({ length: 64 }, (_, i) => {
+    const x = i / 63;
+    return Math.round(top * Math.min(1, x * 12, (1 - x) * 25) * (0.75 + 0.25 * Math.sin(x * wobble)) * 10) / 10;
+  });
+
 let flights: FlightRow[] = [
-  row({ flight_id: "53fb9a00e3813afd", title: "00000083", start_utc: "2026-11-29 00:00:00", start_source: "path",
+  row({ flight_id: "53fb9a00e3813afd", title: "00000083", alt_preview: profile(10.8, 31), start_utc: "2026-11-29 00:00:00", start_source: "path",
         duration_s: 1663, armed_s: 1650, max_alt_m: 10.8, batt_min_v: 6.09, failsafes: 1, errors: 1,
-        rating: 4, location: "Field by the river", tags: ["endurance", "MaixCAM", "new battery"] }),
-  row({ flight_id: "a37bb994d3438f88", title: "00000082", start_utc: "2026-11-29 00:00:00", start_source: "path",
+        rating: 4, location: "Field by the river", tags: ["endurance", "camera", "new battery"] }),
+  row({ flight_id: "a37bb994d3438f88", title: "00000082", alt_preview: profile(8.2, 23), start_utc: "2026-11-29 00:00:00", start_source: "path",
         duration_s: 1680, armed_s: 1662, max_alt_m: 8.2, batt_min_v: 6.06, failsafes: 1, errors: 1, tags: ["endurance"] }),
-  row({ flight_id: "13f6b4122494b9d7", title: "00000079", start_utc: "2026-11-28 00:00:00", start_source: "path",
+  row({ flight_id: "13f6b4122494b9d7", title: "00000079", alt_preview: profile(24.3, 17), start_utc: "2026-11-28 00:00:00", start_source: "path",
         duration_s: 2093, armed_s: 1710, max_alt_m: 24.3, batt_min_v: 6.04, failsafes: 1, errors: 1 }),
   row({ flight_id: "bc2fdbba6ccfa48c", title: "Radio failsafe test", start_utc: "2026-11-21 11:36:55",
         start_source: "gps", duration_s: 361, armed_s: 11, distance_m: 22, max_alt_m: 6.0, max_speed_ms: 6.6,
-        batt_min_v: 5.97, failsafes: 1, errors: 2, track_preview: track(40, 36.72, -4.42, 0.0001, 0.6) }),
+        batt_min_v: 5.97, failsafes: 1, errors: 2, track_preview: track(40, 45.0, 7.0, 0.0001, 0.6) }),
   row({ flight_id: "e74dc70a38e4f583", title: "First long-range loop", start_utc: "2026-11-20 11:43:42",
         start_source: "gps", duration_s: 962, armed_s: 894, distance_m: 1218, max_alt_m: 15.6, max_speed_ms: 9.4,
-        batt_min_v: 5.99, errors: 1, rating: 5, tags: ["long range"], track_preview: track(180, 36.72, -4.42, 0.002, 2.3) }),
+        batt_min_v: 5.99, errors: 1, rating: 5, tags: ["long range"], track_preview: track(180, 45.0, 7.0, 0.002, 2.3) }),
   row({ flight_id: "95b2e8b06d1f09ac", title: "sample_px4_events", vehicle_id: "v7551f40f0700", vehicle: "PX4_SITL",
         start_utc: "2024-03-18 14:49:10", start_source: "gps", duration_s: 31, armed_s: 15, distance_m: 3,
         max_alt_m: 2.2, max_speed_ms: 0.1, batt_min_v: 15.76, dir: "flights/2024/95b2e8b06d1f09ac",
         track_preview: track(30, 47.3977, 8.5456, 0.00002, 1) }),
-  row({ flight_id: "0f1e2d3c4b5a6978", title: "bench test", start_utc: null, duration_s: 74, max_alt_m: 0.3,
+  row({ flight_id: "0f1e2d3c4b5a6978", title: "bench test", alt_preview: profile(0.3, 9), start_utc: null, duration_s: 74, max_alt_m: 0.3,
         batt_min_v: 7.9, dir: "flights/undated/0f1e2d3c4b5a6978" }),
 ];
 const notes: Record<string, string> = {
-  "53fb9a00e3813afd": "New 2S F60 pack. MaixCAM on board (+12 g), no GPS. Same half hour as #82.",
+  "53fb9a00e3813afd": "New battery pack, camera on board, no GPS. Same half hour as the flight before.",
 };
 
 function matches(f: FlightRow, filter: FlightFilter): boolean {
@@ -58,6 +64,10 @@ function matches(f: FlightRow, filter: FlightFilter): boolean {
   const has: Record<string, number> = { failsafe: f.failsafes, error: f.errors, crash: f.crashes, marker: f.markers };
   if (flags.length > 0 && !flags.some((flag) => has[flag] > 0)) return false;
   if (filter.min_rating && (f.rating ?? 0) < filter.min_rating) return false;
+  if (filter.bbox) {
+    const [west, south, east, north] = filter.bbox;
+    if (!f.track_preview?.some(([lat, lon]) => lat >= south && lat <= north && lon >= west && lon <= east)) return false;
+  }
   return true;
 }
 
@@ -112,7 +122,7 @@ export function mockListen(name: string, handler: (payload: unknown) => void): (
   return () => { listeners[name] = listeners[name].filter((h) => h !== handler); };
 }
 
-let library: string | null = "/home/alex/ZipFlight";
+let library: string | null = "/home/you/ZipFlight";
 
 export async function mockCall(command: string, args: Record<string, unknown>): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 60));
@@ -125,12 +135,12 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
     ...f, notes: notes[f.flight_id] ?? null, firmware: f.vehicle === "PX4_SITL" ? "PX4 v1.15.0-dev (cb09dde6)" : "ArduCopter V4.7.0 (1511f271)",
     autopilot: f.vehicle === "PX4_SITL" ? "px4" : "ardupilot", config_id: "c23d36d0c7cd1bf44", first_t_us: 0,
     last_t_us: f.duration_s * 1e6, messages: Math.round(f.duration_s * 470), skipped_bytes: 0, imported_at: "2026-11-30 19:10:02",
-    files: [{ role: "log", name: `${f.title}.BIN`, orig_path: `/mnt/nfs_share/Projects/Drones/Telemetry/BFQ-LR4/${f.title}.BIN`, bytes: Math.round(f.duration_s * 18900), linked: false }],
+    files: [{ role: "log", name: `${f.title}.BIN`, orig_path: `/home/you/logs/${f.title}.BIN`, bytes: Math.round(f.duration_s * 18900), linked: false }],
     series: ["ATT", "BARO", "BAT", "CTUN", "IMU", "RCIN", "RCOU", "VIBE"].map((m) => ({ msg_type: m, rows: Math.round(f.duration_s * 10), rate_hz: 10, fields: 9 })),
   });
   switch (command) {
     case "app_info":
-      return { name: "ZipFlight", version: "0.1.0", license: "AGPL-3.0-or-later", library_path: library, default_library_path: "/home/alex/ZipFlight" };
+      return { name: "ZipFlight", version: "0.1.0", license: "AGPL-3.0-or-later", library_path: library, default_library_path: "/home/you/ZipFlight" };
     case "library_info":
     case "library_open":
       if (command === "library_open") library = String(args.path);

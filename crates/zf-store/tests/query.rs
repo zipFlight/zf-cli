@@ -165,6 +165,51 @@ fn filters_and_sorts_the_flight_list() {
     let preview = row.track_preview.as_ref().unwrap().as_array().unwrap();
     assert!(preview.len() > 10 && preview[0].as_array().unwrap().len() == 2);
 
+    // The sample flights are around 47.3977 N, 8.5456 E. Areas are west, south, east, north.
+    let area = |bbox: [f64; 4]| FlightFilter {
+        bbox: Some(bbox),
+        ..Default::default()
+    };
+    assert_eq!(
+        titles(&lib, &area([8.0, 47.0, 9.0, 48.0]), by_title).len(),
+        3
+    );
+    assert_eq!(
+        titles(&lib, &area([8.5455, 47.3976, 8.5457, 47.3978]), by_title).len(),
+        3
+    );
+    assert_eq!(
+        titles(&lib, &area([9.0, 47.0, 10.0, 48.0]), by_title).len(),
+        0
+    );
+    assert_eq!(
+        titles(&lib, &area([8.0, 48.0, 9.0, 49.0]), by_title).len(),
+        0
+    );
+    assert_eq!(
+        titles(&lib, &area([-200.0, -85.0, 200.0, 85.0]), by_title).len(),
+        3
+    );
+    // Across the date line: from 170 E eastwards to 10 E covers Europe; to 170 W does not.
+    assert_eq!(
+        titles(&lib, &area([170.0, 0.0, 370.0, 60.0]), by_title).len(),
+        3
+    );
+    assert_eq!(
+        titles(&lib, &area([170.0, 0.0, 190.0, 60.0]), by_title).len(),
+        0
+    );
+    assert!(
+        lib.catalog()
+            .query_flights(&area([0.0, 50.0, 1.0, 40.0]), by_title)
+            .is_err()
+    );
+
+    // A height profile for thumbnails: the sample flight climbs steadily to 10 m.
+    let profile = row.alt_preview.as_ref().unwrap().as_array().unwrap();
+    assert_eq!(profile.len(), 64);
+    assert!(profile[0].as_f64().unwrap() < 0.5 && profile[63].as_f64().unwrap() > 9.5);
+
     let info = lib.info().unwrap();
     assert_eq!((info.flights, info.vehicles), (3, 1));
     assert!((info.total_duration_s - 30.0).abs() < 1e-6);
@@ -403,4 +448,18 @@ fn tags_flights() {
     assert!(lib.remove_flight(&ids[1]).unwrap());
     assert!(lib.catalog().tags().unwrap().is_empty());
     assert!(!lib.catalog().update_flight("nope", &tag(&["x"])).unwrap());
+}
+
+#[test]
+fn older_libraries_get_height_profiles_when_opened() {
+    let dir = scratch("backfill");
+    let (lib, ids) = library(&dir.0);
+    lib.catalog()
+        .connection()
+        .execute("UPDATE flights SET alt_preview = NULL", [])
+        .unwrap();
+    drop(lib);
+    let lib = Library::open(&dir.0.join("library")).unwrap();
+    let row = lib.catalog().flight_detail(&ids[0]).unwrap().unwrap().row;
+    assert_eq!(row.alt_preview.unwrap().as_array().unwrap().len(), 64);
 }

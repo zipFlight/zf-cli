@@ -43,6 +43,9 @@ pub struct FlightRow {
     pub dir: String,
     /// The user's tags, sorted.
     pub tags: Vec<String>,
+    /// Height above the start in metres at evenly spaced times over the flight, null where
+    /// unknown. For a thumbnail when there is no track.
+    pub alt_preview: Option<serde_json::Value>,
 }
 
 /// Which flights to list. Every condition that is set must hold.
@@ -61,6 +64,8 @@ pub struct FlightFilter {
     pub tags: Vec<String>,
     /// Only flights rated at least this (1 to 5).
     pub min_rating: Option<i8>,
+    /// Only flights whose track touches this area: west, south, east, north in degrees.
+    pub bbox: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -213,7 +218,7 @@ const FLIGHT_COLUMNS: &str = "f.flight_id, f.title, f.vehicle_id, v.name,
     coalesce(b.failsafes, 0), coalesce(b.errors, 0), coalesce(b.crashes, 0),
     coalesce(b.markers, 0), f.rating, f.location, f.track_preview, f.dir,
     (SELECT string_agg(t.tag, chr(31) ORDER BY lower(t.tag)) FROM flight_tags t
-     WHERE t.flight_id = f.flight_id)";
+     WHERE t.flight_id = f.flight_id), f.alt_preview";
 const FLIGHT_FROM: &str = "FROM flights f
     LEFT JOIN vehicles v USING (vehicle_id)
     LEFT JOIN flight_badges b USING (flight_id)";
@@ -246,6 +251,10 @@ fn flight_row(r: &duckdb::Row) -> duckdb::Result<FlightRow> {
             .get::<_, Option<String>>(21)?
             .map(|joined| joined.split('\u{1f}').map(str::to_string).collect())
             .unwrap_or_default(),
+        alt_preview: r
+            .get::<_, Option<String>>(22)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .filter(|v: &serde_json::Value| v.as_array().is_some_and(|a| !a.is_empty())),
     })
 }
 
@@ -314,6 +323,29 @@ impl Catalog {
                     .into(),
             );
             args.push(Sql::Text(tag));
+        }
+        if let Some([west, south, east, north]) = filter.bbox {
+            if ![west, south, east, north].iter().all(|v| v.is_finite()) || south > north {
+                return Err(StoreError::Invalid(
+                    "the map area is not a valid rectangle".into(),
+                ));
+            }
+            conditions.push("f.max_lat >= ? AND f.min_lat <= ?".into());
+            args.push(Sql::Double(south));
+            args.push(Sql::Double(north));
+            // An area wider than the world has no east-west limit; one that crosses the date
+            // line (west > east) is two ranges.
+            if east - west < 360.0 {
+                let wrap = |lon: f64| (lon + 180.0).rem_euclid(360.0) - 180.0;
+                let (west, east) = (wrap(west), wrap(east));
+                if west <= east {
+                    conditions.push("f.max_lon >= ? AND f.min_lon <= ?".into());
+                } else {
+                    conditions.push("(f.max_lon >= ? OR f.min_lon <= ?)".into());
+                }
+                args.push(Sql::Double(west));
+                args.push(Sql::Double(east));
+            }
         }
         if let Some(rating) = filter.min_rating.filter(|r| *r > 0) {
             conditions.push("f.rating >= ?".into());
@@ -399,15 +431,15 @@ impl Catalog {
         };
         let mut detail = FlightDetail {
             row: flight_row(r)?,
-            notes: r.get(22)?,
-            firmware: r.get(23)?,
-            autopilot: r.get(24)?,
-            config_id: r.get(25)?,
-            first_t_us: r.get(26)?,
-            last_t_us: r.get(27)?,
-            messages: r.get(28)?,
-            skipped_bytes: r.get(29)?,
-            imported_at: r.get(30)?,
+            notes: r.get(23)?,
+            firmware: r.get(24)?,
+            autopilot: r.get(25)?,
+            config_id: r.get(26)?,
+            first_t_us: r.get(27)?,
+            last_t_us: r.get(28)?,
+            messages: r.get(29)?,
+            skipped_bytes: r.get(30)?,
+            imported_at: r.get(31)?,
             files: Vec::new(),
             series: Vec::new(),
         };
@@ -574,6 +606,48 @@ impl Library {
             vehicles,
             total_duration_s,
         })
+    }
+
+    /// Computes and stores the height profile shown as a thumbnail. An empty profile is stored
+    /// when the flight has no height data, so that it is not tried again.
+    pub fn refresh_alt_preview(&self, flight_id: &str) -> Result<()> {
+        const POINTS: u32 = 64;
+        let overview = self.overview(flight_id, &["alt_rel".to_string()], POINTS)?;
+        let values = overview
+            .signals
+            .get("alt_rel")
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let json = if values.iter().filter(|v| v.is_some()).count() >= 2 {
+            let rounded: Vec<Option<f64>> = values
+                .iter()
+                .map(|v| v.map(|m| (m * 10.0).round() / 10.0))
+                .collect();
+            serde_json::to_string(&rounded).expect("numbers serialise")
+        } else {
+            "[]".to_string()
+        };
+        self.catalog().connection().execute(
+            "UPDATE flights SET alt_preview = ? WHERE flight_id = ?",
+            params![json, flight_id],
+        )?;
+        Ok(())
+    }
+
+    /// Gives flights imported before height profiles existed theirs.
+    pub(crate) fn backfill_alt_previews(&self) -> Result<()> {
+        let missing: Vec<String> = {
+            let mut stmt = self
+                .catalog()
+                .connection()
+                .prepare("SELECT flight_id FROM flights WHERE alt_preview IS NULL")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for flight_id in missing {
+            self.refresh_alt_preview(&flight_id)?;
+        }
+        Ok(())
     }
 
     /// The named canonical signals of a flight, averaged into at most `buckets` steps over the

@@ -61,7 +61,8 @@ guesses, not commitments. Total: about 14 weeks.
 | Tags: edit on the flight, shown in list and cards, filter and search by tag | Done |
 | Card view with sort menu; resizable flight panel | Done |
 | `--reimport` keeps title, notes, place, rating and tags | Done |
-| Map of all tracks with bounding-box filter | Open; needs a decision on the map tile source |
+| Map of all tracks, click to select, "List flights in this area" filter | Done. Background is optional and off by default: plain surface, or a street map from OpenFreeMap through MapLibre GL, with fall-back to plain when the server cannot be reached. No tile cache of our own yet; the webview's cache is all there is |
+| Height-profile thumbnails for flights without a GPS track (schema version 3, filled in for older flights when the library opens) | Done |
 | Types exported with `specta`; TanStack Query and Zustand | Not used so far: types are written by hand in `app/src/api.ts`, state is plain React. To revisit when the flight page (M3) adds the playback clock |
 
 ## M0 spikes

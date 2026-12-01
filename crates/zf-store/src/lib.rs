@@ -57,10 +57,12 @@ impl Library {
             std::fs::remove_dir_all(&staging)?;
         }
         let catalog = Catalog::open(&root.join(CATALOG_FILE))?;
-        Ok(Library {
+        let library = Library {
             root: root.to_path_buf(),
             catalog,
-        })
+        };
+        library.backfill_alt_previews()?;
+        Ok(library)
     }
 
     pub fn root(&self) -> &Path {

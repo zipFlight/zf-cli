@@ -13,6 +13,9 @@
   --warning: #fbb315;
   --hover: rgba(0, 0, 0, 0.045);
   --selected: rgba(37, 125, 224, 0.12);
+  /* Height profiles (flights without GPS): another hue and a tinted ground. */
+  --height: #00866c;
+  --height-bg: #eef7f4;
   /* Tells the webview to draw its own controls (menus, date pickers, scrollbars) to match. */
   color-scheme: light;
   font: 14px/1.45 system-ui, sans-serif;
@@ -32,6 +35,8 @@
     --accent: #6aabf1;
     --hover: rgba(255, 255, 255, 0.06);
     --selected: rgba(51, 140, 237, 0.2);
+    --height: #00b894;
+    --height-bg: #0e211d;
     color-scheme: dark;
   }
 }
@@ -46,6 +51,8 @@
   --accent: #6aabf1;
   --hover: rgba(255, 255, 255, 0.06);
   --selected: rgba(51, 140, 237, 0.2);
+  --height: #00b894;
+  --height-bg: #0e211d;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -255,3 +262,19 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .card-title { font-weight: 600; overflow-wrap: anywhere; }
 .card-stats { display: flex; flex-wrap: wrap; gap: 0.15rem 0.8rem; font-variant-numeric: tabular-nums; margin-top: 0.2rem; }
 .card-foot { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: auto; padding-top: 0.3rem; }
+
+.thumb.height { background: var(--height-bg); border-color: color-mix(in srgb, var(--height) 35%, var(--line)); }
+.thumb.height .line { fill: none; stroke: var(--height); stroke-width: 2; stroke-linejoin: round; }
+.thumb.height .fill { fill: var(--height); fill-opacity: 0.22; stroke: none; }
+.thumb.height .ground { stroke: var(--height); stroke-width: 1; stroke-dasharray: 2 3; }
+.thumb.height text { fill: var(--ink-2); font-size: 10px; }
+
+.map-view { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 1rem 1rem; position: relative;
+  border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.map { flex: 1; min-height: 0; }
+.map-bar { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; padding: 0.45rem 0.6rem; border-top: 1px solid var(--line); font-size: 0.86rem; }
+.map-empty { position: absolute; inset: 0 0 3rem 0; display: grid; place-items: center; pointer-events: none; }
+.track-tip .maplibregl-popup-content { background: var(--surface); color: var(--ink); padding: 0.35rem 0.6rem; border-radius: 6px; font: inherit; font-size: 0.82rem; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+.track-tip .maplibregl-popup-tip { display: none; }
+.track-tip { pointer-events: none; }
+.maplibregl-ctrl-scale { background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--ink); border-color: var(--ink-2); }

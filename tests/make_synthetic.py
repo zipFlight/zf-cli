@@ -43,7 +43,7 @@ for n, v in [("FRAME_CLASS", 1), ("FRAME_TYPE", 1), ("INS_HNTCH_MODE", 3), ("SER
 emit("MSG", 2000, "ArduCopter V4.6.3 (abcdef12)")
 emit("MSG", 3000, "MatekH743 0045003A 3131510A 30373538")
 
-lat0, lon0 = 36.7213, -4.4214  # Málaga
+lat0, lon0 = 45.0, 7.0  # an arbitrary point
 gwk, gms0 = 2394, 380_000_000  # some GPS week / ms
 mah = 0.0
 for i in range(0, 60_000):  # 1 kHz loop, 60 s

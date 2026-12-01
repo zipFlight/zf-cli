@@ -208,7 +208,7 @@ fn decodes_every_field_type() {
             .u16(1234)
             .i32(-123_456)
             .u32(123_456)
-            .i32(367_213_000);
+            .i32(450_000_000);
     });
     b.msg(11, |p| {
         p.u64(1_600_000)
@@ -241,7 +241,7 @@ fn decodes_every_field_type() {
     assert_eq!(v[10], Value::Float(12.34));
     assert_eq!(v[11], Value::Float(-1234.56));
     assert_eq!(v[12], Value::Float(1234.56));
-    assert!((float(&v[13]) - 36.7213).abs() < 1e-12);
+    assert!((float(&v[13]) - 45.0).abs() < 1e-12);
 
     let v = &c.of("TST2")[0].3;
     assert_eq!(v[1], Value::Str("abcd".into()));

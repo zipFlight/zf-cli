@@ -206,10 +206,9 @@ fn linked_videos_and_flight_removal() {
     let d = lib
         .attach_video(&flight, &other_day, true, &tools, &mut |_| {}, &cancel)
         .unwrap();
-    assert_eq!(
-        (d.sync_method.as_str(), d.offset_us),
-        ("none", START_US as i64)
-    );
+    // It follows the video attached before it.
+    let after_a = START_US as i64 + (a.duration_s * 1e6) as i64;
+    assert_eq!((d.sync_method.as_str(), d.offset_us), ("none", after_a));
     // One that an earlier build did believe is put right when the library is opened.
     lib.catalog()
         .connection()
@@ -223,7 +222,7 @@ fn linked_videos_and_flight_removal() {
     let fixed = lib.video(&d.file_id).unwrap().unwrap();
     assert_eq!(
         (fixed.sync_method.as_str(), fixed.offset_us),
-        ("none", START_US as i64)
+        ("none", after_a)
     );
     assert!(lib.remove_video(&d.file_id).unwrap());
 
@@ -284,4 +283,130 @@ fn linked_videos_and_flight_removal() {
         .query_row("SELECT count(*) FROM videos", [], |r| r.get(0))
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[test]
+fn several_videos_keep_an_order() {
+    let Some(tools) = tools() else { return };
+    let dir = scratch("order");
+    let (mut lib, flight) = library_with_flight(&dir.0);
+    let cancel = CancelToken::new();
+    let start = START_US as i64;
+    let attach = |lib: &mut Library, name: &str, created: Option<&str>, tone: u32| {
+        let path = dir.0.join(name);
+        clip(&tools, &path, created, tone);
+        lib.attach_video(&flight, &path, true, &tools, &mut |_| {}, &cancel)
+            .unwrap()
+    };
+    // Three clips without a usable clock (one has none, two are of another year): they play
+    // one after another in the order they were attached.
+    let a = attach(&mut lib, "a.mp4", None, 0);
+    let b = attach(&mut lib, "b.mp4", Some("2019-01-01T00:00:00.000000Z"), 90);
+    let c = attach(&mut lib, "c.mp4", Some("2019-01-01T00:10:00.000000Z"), 180);
+    let us = |v: &zf_store::VideoRow| (v.duration_s * 1e6) as i64;
+    assert_eq!((a.offset_us, a.sync_method.as_str()), (start, "none"));
+    assert_eq!(b.offset_us, start + us(&a));
+    assert_eq!(c.offset_us, start + us(&a) + us(&b));
+    let names = |lib: &Library| -> Vec<(String, i64, String)> {
+        lib.videos(&flight)
+            .unwrap()
+            .into_iter()
+            .map(|v| (v.name.unwrap(), v.offset_us - start, v.sync_method))
+            .collect()
+    };
+
+    // Moving the second by hand takes the third along; the first stays.
+    lib.set_video_offset(&b.file_id, start + 10_000_000)
+        .unwrap();
+    assert_eq!(
+        names(&lib),
+        [
+            ("a.mp4".to_string(), 0, "none".to_string()),
+            ("b.mp4".to_string(), 10_000_000, "manual".to_string()),
+            ("c.mp4".to_string(), 10_000_000 + us(&b), "none".to_string()),
+        ]
+    );
+    // The first reset closes the gap again; the second puts it at the start of the flight;
+    // a third brings it back.
+    let reset = lib.reset_video(&b.file_id).unwrap();
+    assert_eq!(
+        (reset[1].offset_us, reset[1].sync_method.as_str()),
+        (start + us(&a), "none")
+    );
+    let reset = lib.reset_video(&b.file_id).unwrap();
+    assert_eq!(
+        (reset[1].offset_us, reset[1].sync_method.as_str()),
+        (start, "manual")
+    );
+    assert_eq!(reset[2].offset_us, start + us(&b));
+    let reset = lib.reset_video(&b.file_id).unwrap();
+    assert_eq!(reset[1].offset_us, start + us(&a));
+    // Resetting the first, which is where it belongs and at the start, changes nothing.
+    assert_eq!(lib.reset_video(&a.file_id).unwrap()[0].offset_us, start);
+
+    // The third moves to the front; the others close up behind it.
+    lib.move_video(&c.file_id, -5).unwrap();
+    assert_eq!(
+        names(&lib),
+        [
+            ("c.mp4".to_string(), 0, "none".to_string()),
+            ("a.mp4".to_string(), us(&c), "none".to_string()),
+            ("b.mp4".to_string(), us(&c) + us(&a), "none".to_string()),
+        ]
+    );
+    // A video placed by hand stays put when others move around it: one moved in front of it
+    // ends where it starts, one moved behind it starts where it ends.
+    lib.set_video_offset(&a.file_id, start + 20_000_000)
+        .unwrap();
+    lib.move_video(&b.file_id, -1).unwrap();
+    assert_eq!(
+        names(&lib),
+        [
+            ("c.mp4".to_string(), 0, "none".to_string()),
+            (
+                "b.mp4".to_string(),
+                20_000_000 - us(&b),
+                "before".to_string()
+            ),
+            ("a.mp4".to_string(), 20_000_000, "manual".to_string()),
+        ]
+    );
+    lib.move_video(&b.file_id, 1).unwrap();
+    assert_eq!(
+        names(&lib)[1..],
+        [
+            ("a.mp4".to_string(), 20_000_000, "manual".to_string()),
+            ("b.mp4".to_string(), 20_000_000 + us(&a), "none".to_string()),
+        ]
+    );
+
+    // A clip whose clock lies in the flight is placed by it, and returns there on reset.
+    let d = attach(&mut lib, "d.mp4", Some("2024-03-18T14:49:12.000000Z"), 270);
+    assert_eq!(
+        (d.offset_us, d.sync_method.as_str()),
+        (start + 2_000_000, "metadata")
+    );
+    lib.set_video_offset(&d.file_id, start + 5_000_000).unwrap();
+    let back = lib.reset_video(&d.file_id).unwrap();
+    assert_eq!(
+        (back[3].offset_us, back[3].sync_method.as_str()),
+        (start + 2_000_000, "metadata")
+    );
+    let zero = lib.reset_video(&d.file_id).unwrap();
+    assert_eq!(
+        (zero[3].offset_us, zero[3].sync_method.as_str()),
+        (start, "manual")
+    );
+
+    // Removing one closes the gap it leaves among those that follow each other.
+    lib.remove_video(&a.file_id).unwrap();
+    assert_eq!(
+        names(&lib)[1],
+        ("b.mp4".to_string(), us(&c), "none".to_string())
+    );
+    // Opening the library again changes nothing.
+    let before = names(&lib);
+    drop(lib);
+    let lib = Library::open(&dir.0.join("library")).unwrap();
+    assert_eq!(names(&lib), before);
 }

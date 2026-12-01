@@ -61,10 +61,22 @@ for (let i = 0; i < 24; i++) {
 // Videos per flight. `/sample.mp4` only plays when such a file is served next to the page.
 const videos: Record<string, VideoRow[]> = {};
 const sampleVideo = (flightId: string, n: number): VideoRow => ({
-  file_id: `v${flightId}${n}`, flight_id: flightId, name: n === 0 ? "dvr.mp4" : `dvr-${n + 1}.mp4`, duration_s: 60, width: 1280, height: 720, fps: 30,
-  codec: "h264", has_audio: false, offset_us: 20e6 + n * 75e6, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
+  file_id: `v${flightId}${n}`, flight_id: flightId, name: n === 0 ? "dvr.mp4" : `dvr-${n + 1}.mp4`, duration_s: 35, width: 1280, height: 720, fps: 30,
+  codec: "h264", has_audio: false, offset_us: 0, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
   thumb_path: null, original_in_library: true,
 });
+
+/** The same rule as the library's: videos nothing holds in place are glued to a neighbour. */
+function layOut(list: VideoRow[]) {
+  const fixed = (v: VideoRow) => v.sync_method === "manual" || v.sync_method === "metadata";
+  let end = 0;
+  list.forEach((v, i) => {
+    const length = v.duration_s * 1e6;
+    const next = list[i + 1];
+    if (!fixed(v)) v.offset_us = v.sync_method === "before" && next && fixed(next) && next.offset_us - length >= 0 ? next.offset_us - length : end;
+    end = v.offset_us + length;
+  });
+}
 
 const notes: Record<string, string> = {
   "53fb9a00e3813afd": "New battery pack, camera on board, no GPS. Same half hour as the flight before.",
@@ -212,6 +224,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
           if (i === 10) {
             const v = sampleVideo(flightId, (videos[flightId] ?? []).length);
             (videos[flightId] ??= []).push(v);
+            layOut(videos[flightId]);
             const row = flights.find((f) => f.flight_id === flightId);
             if (row) { row.videos = videos[flightId].length; row.video_thumb = "/sample-thumb.jpg"; }
             emit("video://done", { job_id: 2, flight_id: flightId, attached: [v], failed: [], cancelled: false });
@@ -225,11 +238,36 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
       v.offset_us = Number(args.offsetUs);
       v.sync_method = "manual";
+      layOut(videos[v.flight_id]);
       return v;
+    }
+    case "video_reset": {
+      const v = allVideos().find((x) => x.file_id === args.fileId);
+      if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
+      if (v.sync_method !== "none") v.sync_method = "none";
+      else if (v.offset_us !== 0) { v.sync_method = "manual"; v.offset_us = 0; }
+      layOut(videos[v.flight_id]);
+      return videos[v.flight_id];
+    }
+    case "video_move": {
+      const v = allVideos().find((x) => x.file_id === args.fileId);
+      if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
+      const list = videos[v.flight_id];
+      const from = list.indexOf(v);
+      const to = Math.max(0, Math.min(list.length - 1, from + Number(args.by)));
+      if (to !== from) {
+        list.splice(from, 1);
+        const next = list[to];
+        v.sync_method = next && (next.sync_method === "manual" || next.sync_method === "metadata") && next.offset_us - v.duration_s * 1e6 >= 0 ? "before" : "none";
+        list.splice(to, 0, v);
+        layOut(list);
+      }
+      return list;
     }
     case "video_remove":
       for (const id of Object.keys(videos)) {
         videos[id] = videos[id].filter((x) => x.file_id !== args.fileId);
+        layOut(videos[id]);
         const row = flights.find((f) => f.flight_id === id);
         if (row) { row.videos = videos[id].length; if (row.videos === 0) row.video_thumb = null; }
       }

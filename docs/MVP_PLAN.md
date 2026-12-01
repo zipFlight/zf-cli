@@ -79,6 +79,7 @@ guesses, not commitments. Total: about 14 weeks.
 | Map on the replay page for flights with positions: whole track faint, flown part clear, marker pointing along the logged yaw, Follow and Fit track, click on the track to seek; shown alone, or with the video as large view and corner view that can be swapped | Done; positions and yaw come from `series_get` on the canonical signals at about 4 per second of flight; checked in a browser on sample data and against logs 67 and 78 for the data |
 | Mode bands above the scrubber: one stretch per flight mode, named, a colour per mode (first six), click to seek | Done |
 | Several videos per flight in the player: the one covering the moment is shown and the player changes over while playing; a chooser keeps one on screen (for two cameras); all extents on the scrubber; "Add another…" | Done; checked in a browser with two copies of a real clip. Two videos at once (side by side) is not built |
+| Order of a flight's videos (schema 5, `videos.seq`): a video the camera's clock puts inside the flight is held there, one placed by hand is held there, any other follows the video before it, so clips without a usable time play one after another as attached. ◀ ▶ move a video in the order; Reset goes back in two steps (where it belongs, then the start of the flight); progress of the playback copy shows over the stage in every view | Done. Open: setting the start time of a flight without GPS in the app (today only `zf import --date … --reimport`), which is what lets camera clocks place videos on such flights |
 
 ## M0 spikes
 

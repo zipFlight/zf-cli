@@ -68,6 +68,7 @@ impl Library {
         };
         library.backfill_alt_previews()?;
         library.drop_impossible_placements()?;
+        library.lay_out_all_videos()?;
         Ok(library)
     }
 

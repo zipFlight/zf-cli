@@ -438,3 +438,15 @@ kbd { font: inherit; font-size: 0.9em; border: 1px solid currentColor; border-ra
 .mode-band.s6 { background: color-mix(in srgb, var(--s6) 22%, var(--page)); border-bottom-color: var(--s6); }
 .scrub-video.other { opacity: 0.45; }
 .placement select { max-width: 16rem; }
+
+/* Progress of a video being prepared: over the stage, whatever it shows. */
+.stage-progress { position: absolute; top: 0.5rem; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; gap: 0.7rem; align-items: center;
+  background: rgba(20, 20, 20, 0.88); color: #fff; padding: 0.4rem 0.8rem; border-radius: 8px; font-size: 0.9rem; white-space: nowrap; }
+.stage-progress progress { width: 12rem; accent-color: var(--series); }
+.stage-progress button { padding: 0.1rem 0.6rem; }
+.video-order { display: inline-flex; align-items: stretch; }
+.video-order button { padding: 0 0.45rem; font-size: 0.75rem; }
+.video-order button:first-child { border-radius: 6px 0 0 6px; border-right: none; }
+.video-order button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+.video-order select { border-radius: 0; max-width: 16rem; }
+button.link:disabled { opacity: 0.45; text-decoration: none; cursor: default; }

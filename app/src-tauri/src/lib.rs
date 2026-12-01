@@ -529,6 +529,20 @@ fn video_set_offset(state: State<AppState>, file_id: String, offset_us: i64) -> 
     state.with_library(|lib| Ok(lib.set_video_offset(&file_id, offset_us)?))
 }
 
+/// Takes back a video's placement: first to where it would be without the user (the camera's
+/// time, or right after the video before it), then to the start of the flight. Returns the
+/// flight's videos, since others may move along.
+#[tauri::command(async)]
+fn video_reset(state: State<AppState>, file_id: String) -> Api<Vec<VideoRow>> {
+    state.with_library(|lib| Ok(lib.reset_video(&file_id)?))
+}
+
+/// Moves a video earlier (`by` below zero) or later in the order of its flight's videos.
+#[tauri::command(async)]
+fn video_move(state: State<AppState>, file_id: String, by: i32) -> Api<Vec<VideoRow>> {
+    state.with_library(|lib| Ok(lib.move_video(&file_id, by)?))
+}
+
 /// Detaches a video from its flight. An original outside the library stays.
 #[tauri::command(async)]
 fn video_remove(state: State<AppState>, file_id: String) -> Api<()> {
@@ -569,6 +583,8 @@ pub fn run() {
             import_paths,
             video_attach,
             video_set_offset,
+            video_reset,
+            video_move,
             video_remove,
             job_cancel,
         ])

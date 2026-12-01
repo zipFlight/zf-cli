@@ -5,7 +5,7 @@
 //! inside a transaction, which gets in the way of replacing a flight's rows in one go.
 
 /// Version written by this build.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// Every schema step, oldest first. A new library runs them all; an older one runs what it lacks.
 pub const MIGRATIONS: &[(i32, &str)] = &[
@@ -13,7 +13,14 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
     (2, SCHEMA_V2),
     (3, SCHEMA_V3),
     (4, SCHEMA_V4),
+    (5, SCHEMA_V5),
 ];
+
+/// Version 5: the videos of a flight have an order. A video that is not placed by a clock or
+/// by hand follows the one before it. Positions are given when the library is opened.
+pub const SCHEMA_V5: &str = r#"
+ALTER TABLE videos ADD COLUMN seq INTEGER;   -- position among the flight's videos, from 0
+"#;
 
 /// Version 4: videos attached to flights. The file itself is a row of `files` with role `video`.
 pub const SCHEMA_V4: &str = r#"
@@ -29,7 +36,7 @@ CREATE TABLE videos (
   created_utc  TIMESTAMP,             -- the camera's clock, when the file carries it
   offset_us    BIGINT NOT NULL,       -- log time (t_us) at which the video starts
   drift_ppm    DOUBLE NOT NULL DEFAULT 0,
-  sync_method  VARCHAR NOT NULL,      -- none | metadata | manual (audio and motion come with M4)
+  sync_method  VARCHAR NOT NULL,      -- none | before | metadata | manual (audio and motion come with M4)
   sync_conf    DOUBLE,
   proxy_path   VARCHAR NOT NULL,      -- relative to the flight directory
   thumb_path   VARCHAR

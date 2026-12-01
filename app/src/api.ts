@@ -76,7 +76,11 @@ export type VideoRow = {
   /** Log time at which the video starts, microseconds. */
   offset_us: number;
   drift_ppm: number;
-  sync_method: "none" | "metadata" | "manual";
+  /**
+   * What holds the video in place: the camera's clock, the user, or nothing: `none` follows
+   * the video before it, `before` ends where the video after it starts.
+   */
+  sync_method: "none" | "before" | "metadata" | "manual";
   /** Absolute paths on this computer. */
   proxy_path: string;
   thumb_path: string | null;
@@ -203,6 +207,10 @@ export const api = {
     call<number>("video_attach", { flightId, paths, link, maxHeight }),
   setVideoOffset: (fileId: string, offsetUs: number) =>
     call<VideoRow>("video_set_offset", { fileId, offsetUs: Math.round(offsetUs) }),
+  /** Takes back a placement, one step per call; returns the flight's videos in their order. */
+  resetVideo: (fileId: string) => call<VideoRow[]>("video_reset", { fileId }),
+  /** Moves a video earlier (`by` below zero) or later among the flight's videos. */
+  moveVideo: (fileId: string, by: number) => call<VideoRow[]>("video_move", { fileId, by }),
   removeVideo: (fileId: string) => call<void>("video_remove", { fileId }),
 };
 

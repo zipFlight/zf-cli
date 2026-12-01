@@ -5,7 +5,7 @@
 // The clock is flight time in seconds since the start of the log. While the video is playing
 // and covers the current time, the video is the clock, so picture and plots cannot drift apart.
 // Outside the video, or without one, a timer moves the clock.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, errorText, fileUrl, onEvent, pickVideos,
   type EventRow, type FlightDetail, type VideoDone, type VideoProgress, type VideoRow,
@@ -48,8 +48,8 @@ export default function Replay(props: {
   // applied to another while the player changes over.
   const [loadedUrl, setLoadedUrl] = useState<{ id: string; url: string } | null>(null);
   const [failedId, setFailedId] = useState<string | null>(null);
-  /** The video the user chose to keep on screen; none means the one that covers the moment. */
-  const [pinned, setPinned] = useState<string | null>(null);
+  /** The video on screen and in the placement row; playback moves it on, and so can the user. */
+  const [selected, setSelected] = useState<string | null>(null);
   const [progress, setProgress] = useState<VideoProgress | null>(null);
   const [allEvents, setAllEvents] = useState(false);
   const videoEl = useRef<HTMLVideoElement>(null);
@@ -127,22 +127,24 @@ export default function Replay(props: {
   }, [load]);
 
   // One video is shown at a time. A flight can have several (the parts a camera split its
-  // recording into, or two cameras): the one that covers the current moment is shown, else the
-  // next to come, unless the user keeps one on screen.
-  const videos = useMemo(
-    () => [...(flight?.video_list ?? [])].sort((a, b) => a.offset_us - b.offset_us),
-    [flight],
-  );
-  const video: VideoRow | null = useMemo(() => {
-    if (!flight || videos.length === 0) return null;
-    const startOf = (v: VideoRow) => (v.offset_us - flight.first_t_us) / 1e6;
-    return (
-      videos.find((v) => v.file_id === pinned) ??
-      videos.find((v) => t >= startOf(v) && t < startOf(v) + v.duration_s) ??
-      videos.find((v) => startOf(v) > t) ??
-      videos[videos.length - 1]
-    );
-  }, [flight, videos, pinned, t]);
+  // recording into, or two cameras), kept in an order. The one on screen stays while it covers
+  // the current moment; when playback or a jump leaves it for a moment another one covers,
+  // that one takes over.
+  const videos = flight?.video_list ?? [];
+  const covering = (list: VideoRow[], time: number, first: number) =>
+    list.find((v) => time >= (v.offset_us - first) / 1e6 && time < (v.offset_us - first) / 1e6 + v.duration_s);
+  const video: VideoRow | null = !flight || videos.length === 0
+    ? null
+    : (videos.find((v) => v.file_id === selected) ?? covering(videos, t, flight.first_t_us) ?? videos[0]);
+  const state = useRef({ videos, video, first: flight?.first_t_us ?? 0 });
+  state.current = { videos, video, first: flight?.first_t_us ?? 0 };
+  // Only a change of time does this: moving a video about must not take it off the screen.
+  useEffect(() => {
+    const { videos, video, first } = state.current;
+    if (!video || covering([video], t, first)) return;
+    const other = covering(videos, t, first);
+    if (other) setSelected(other.file_id);
+  }, [t]);
   const videoUrl = video && loadedUrl?.id === video.file_id ? loadedUrl.url : null;
   const videoFailed = video !== null && failedId === video.file_id;
   const duration = flight?.duration_s ?? 0;
@@ -246,6 +248,8 @@ export default function Replay(props: {
       onEvent<VideoDone>("video://done", (done) => {
         if (done.flight_id !== flightId) return;
         setProgress(null);
+        // The newest one goes on screen, so that it can be seen where it was put.
+        if (done.attached.length > 0) setSelected(done.attached[done.attached.length - 1].file_id);
         if (done.failed.length > 0) setFailure(done.failed.map((f) => f.message).join(" · "));
         load();
         props.onChanged();
@@ -272,8 +276,7 @@ export default function Replay(props: {
   useEffect(() => setPlacing(null), [video?.file_id]);
   const place = (newStart: number) => {
     if (!video || !flight) return;
-    // Moving a video could make another one cover this moment; the one being moved stays on screen.
-    if (videos.length > 1) setPinned(video.file_id);
+    setSelected(video.file_id);
     setPlacing(newStart);
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
@@ -286,8 +289,28 @@ export default function Replay(props: {
   const removeVideo = () => {
     if (!video) return;
     setPlaying(false);
-    setPinned(null);
+    setSelected(null);
     api.removeVideo(video.file_id).then(() => { load(); props.onChanged(); }).catch((err) => setFailure(errorText(err)));
+  };
+
+  const reset = () => {
+    if (!video) return;
+    window.clearTimeout(saveTimer.current);
+    setSelected(video.file_id);
+    api.resetVideo(video.file_id).then(() => load()).then(() => setPlacing(null)).catch((err) => setFailure(errorText(err)));
+  };
+  const moveInOrder = (by: number) => {
+    if (!video) return;
+    window.clearTimeout(saveTimer.current);
+    setSelected(video.file_id);
+    api.moveVideo(video.file_id, by).then(() => load()).then(() => setPlacing(null)).catch((err) => setFailure(errorText(err)));
+  };
+  /** Shows a video; when it does not cover the current moment, goes to where it starts. */
+  const choose = (fileId: string) => {
+    const v = videos.find((x) => x.file_id === fileId);
+    if (!v || !flight) return;
+    setSelected(fileId);
+    if (!covering([v], t, flight.first_t_us)) seek((v.offset_us - flight.first_t_us) / 1e6);
   };
 
   if (!flight) {
@@ -318,7 +341,15 @@ export default function Replay(props: {
     .filter((b) => b.to > b.from);
   const hasTrack = (flight.track_preview?.length ?? 0) > 1;
   // Without a video (and none being made) the map has the stage to itself.
-  const hasVideo = video !== null || progress !== null;
+  const hasVideo = video !== null;
+  const place_ = videos.indexOf(video as VideoRow);
+  const held =
+    video?.sync_method === "metadata" ? "from the camera's clock"
+    : video?.sync_method === "manual" ? "set by hand"
+    : video?.sync_method === "before" ? "ends where the next video starts"
+    : place_ > 0 ? "follows the video before it" : "at the start of the flight";
+  // Reset has nothing to do for a video that is where it belongs and at the start already.
+  const canReset = video !== null && !(Math.abs(start) < 0.05 && video.sync_method !== "manual" && video.sync_method !== "before");
   const showMap = hasTrack && (view !== "video" || !hasVideo);
   const showVideo = !hasTrack || (hasVideo && view !== "map");
   const both = showMap && showVideo;
@@ -359,13 +390,7 @@ export default function Replay(props: {
                   </div>
                 )}
               </>
-            ) : progress ? (
-              <div className="stage-note">
-                <div>Making the playback copy{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</div>
-                <progress value={progress.fraction} max={1} />
-                <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
-              </div>
-            ) : video && !videoFailed ? null : (
+            ) : (video && !videoFailed) || progress ? null : (
               <div className="stage-note">
                 {videoFailed ? <div className="error">The video could not be played.</div> : <div>No video for this flight yet.</div>}
                 <button className="primary" onClick={attach}>Attach a video…</button>
@@ -374,6 +399,13 @@ export default function Replay(props: {
             )}
               {corner === "video" && <button className="pane-swap" onClick={swap} title="Make the video large and the map small" aria-label="Make the video large">⤢</button>}
             </div>
+            {progress && (
+              <div className="stage-progress" role="status">
+                <span>Making the playback copy{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</span>
+                <progress value={progress.fraction} max={1} />
+                <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
+              </div>
+            )}
             {showMap && (
               <div className={`pane ${corner === "map" ? "corner" : ""}`}>
                 <ReplayMap flightId={flightId} duration={duration} now={t} streetMap={props.streetMap} onSeek={seek} />
@@ -393,7 +425,7 @@ export default function Replay(props: {
             </select>
             <span className="muted small">Space plays · ← → step 1 s · Shift 10 s</span>
             <span className="spacer" />
-            {hasTrack && !hasVideo && <button onClick={attach}>Attach a video…</button>}
+            {hasTrack && !hasVideo && <button onClick={attach} disabled={progress !== null}>Attach a video…</button>}
             {hasTrack && hasVideo && (
               <span className="segmented" role="group" aria-label="What to show">
                 {(["video", "both", "map"] as const).map((v) => (
@@ -440,17 +472,22 @@ export default function Replay(props: {
           {video && (
             <div className="placement">
               {videos.length > 1 && (
-                <select value={pinned ?? ""} onChange={(e) => setPinned(e.target.value || null)} aria-label="Which video to show"
-                  title="Which of this flight's videos to show">
-                  <option value="">Automatic: {video.name ?? "video"}</option>
-                  {videos.map((v, i) => (
-                    <option key={v.file_id} value={v.file_id}>{i + 1}. {v.name ?? "Video"} · from {clock(startOf(v))}</option>
-                  ))}
-                </select>
+                <span className="video-order" role="group" aria-label="This flight's videos, in order">
+                  <button onClick={() => moveInOrder(-1)} disabled={place_ <= 0} aria-label="Move this video one place earlier"
+                    title="Move this video one place earlier in the order. It lets go of where it was placed and joins its new neighbours.">◀</button>
+                  <select value={video.file_id} onChange={(e) => choose(e.target.value)} aria-label="Which video to show"
+                    title="This flight's videos in their order. Choosing one shows it.">
+                    {videos.map((v, i) => (
+                      <option key={v.file_id} value={v.file_id}>{i + 1}. {v.name ?? "Video"} · from {clock(startOf(v))}</option>
+                    ))}
+                  </select>
+                  <button onClick={() => moveInOrder(1)} disabled={place_ >= videos.length - 1} aria-label="Move this video one place later"
+                    title="Move this video one place later in the order. It lets go of where it was placed and joins its new neighbours.">▶</button>
+                </span>
               )}
               <span>
                 Video starts at <strong>{preciseClock(start)}</strong> of the flight
-                <span className="muted"> · {video.sync_method === "metadata" ? "from the camera's clock" : video.sync_method === "manual" ? "set by hand" : "not placed yet"}</span>
+                <span className="muted"> · {held}</span>
               </span>
               <span className="nudges" role="group" aria-label="Move the video along the flight">
                 {[-10, -1, -0.1, 0.1, 1, 10].map((d) => (
@@ -463,9 +500,8 @@ export default function Replay(props: {
                 title="Keep the picture shown now and say it belongs to the flight time shown now">
                 Picture is now
               </button>
-              {Math.abs(start) > 0.05 && (
-                <button className="link" onClick={() => place(0)} title="Start the video where the log starts">Reset</button>
-              )}
+              <button className="link" onClick={reset} disabled={!canReset}
+                title="Take back the placement: first to where the video belongs (the camera's time, or right after the video before it), then to the start of the flight">Reset</button>
               <span className="spacer" />
               <span className="muted small">{video.name} · {video.width}×{video.height} · {video.fps.toFixed(1)} fps</span>
               <button className="link" onClick={attach} disabled={progress !== null}>Add another…</button>

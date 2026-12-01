@@ -16,7 +16,8 @@ use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
     FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions, Library,
-    LibraryInfo, MediaTools, Overview, TagRow, VehicleRow, VideoRow, prepare_video,
+    LibraryInfo, MediaTools, Overview, SeriesData, SeriesInfo, SeriesRequest, TagRow, VehicleRow,
+    VideoRow, prepare_video,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -240,6 +241,22 @@ fn flight_overview(
     buckets: Option<u32>,
 ) -> Api<Overview> {
     state.with_library(|lib| Ok(lib.overview(&flight_id, &signals, buckets.unwrap_or(400))?))
+}
+
+/// What can be plotted for a flight: the canonical signals and every logged message type.
+#[tauri::command(async)]
+fn series_index(state: State<AppState>, flight_id: String) -> Api<Vec<SeriesInfo>> {
+    state.with_library(|lib| Ok(lib.series_index(&flight_id)?))
+}
+
+/// One series over a time range, reduced to buckets with the lowest and highest value in each.
+#[tauri::command(async)]
+fn series_get(
+    state: State<AppState>,
+    flight_id: String,
+    request: SeriesRequest,
+) -> Api<SeriesData> {
+    state.with_library(|lib| Ok(lib.series_data(&flight_id, &request)?))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -547,6 +564,8 @@ pub fn run() {
             flight_update,
             flight_delete,
             flight_overview,
+            series_index,
+            series_get,
             import_paths,
             video_attach,
             video_set_offset,

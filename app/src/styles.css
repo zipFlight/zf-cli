@@ -14,6 +14,8 @@
   --hover: rgba(0, 0, 0, 0.045);
   --selected: rgba(37, 125, 224, 0.12);
   /* Height profiles (flights without GPS): another hue and a tinted ground. */
+  /* Series colours for plots with several lines, in fixed order. */
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17;
   --height: #00866c;
   --height-bg: #eef7f4;
   /* Tells the webview to draw its own controls (menus, date pickers, scrollbars) to match. */
@@ -35,6 +37,7 @@
     --accent: #6aabf1;
     --hover: rgba(255, 255, 255, 0.06);
     --selected: rgba(51, 140, 237, 0.2);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23;
     --height: #00b894;
     --height-bg: #0e211d;
     color-scheme: dark;
@@ -51,6 +54,7 @@
   --accent: #6aabf1;
   --hover: rgba(255, 255, 255, 0.06);
   --selected: rgba(51, 140, 237, 0.2);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23;
   --height: #00b894;
   --height-bg: #0e211d;
   color-scheme: dark;
@@ -310,7 +314,7 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .replay-body > .resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--line); }
 .replay-body > .resizer:hover::before, .replay-body > .resizer.dragging::before, .replay-body > .resizer:focus-visible::before { background: var(--series); }
 .replay-left, .replay-right { min-height: 0; overflow: auto; }
-.replay-right { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.8rem; }
+.replay-right { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 .stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; max-height: 56vh; width: 100%; display: grid; place-items: center; }
 /* Placed, not laid out: the picture then fits the stage whatever its own size is. Left to
    the layout, some webviews show it at its full size and cut off what does not fit. */
@@ -350,3 +354,41 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
   font-size: 0.68rem; line-height: 1.5; color: #fff; background: rgba(0, 0, 0, 0.65);
 }
 .thumb.video.wide .play-mark { right: 8px; bottom: 8px; font-size: 0.86rem; padding: 0.1rem 0.5rem; }
+
+.plots-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.plots-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.5rem 0.7rem 0.2rem; }
+.plots-bar .segmented button { padding: 0.2rem 0.55rem; font-size: 0.86rem; }
+.plots-hint { padding: 0 0.7rem 0.3rem; }
+.plot-stack { flex: 1; min-height: 0; overflow: auto; padding: 0 0.7rem 0.6rem; }
+.plot.big { margin: 0.2rem 0 0.5rem; }
+.plot.big svg { cursor: crosshair; user-select: none; }
+.plot-legend { display: flex; flex-wrap: wrap; gap: 0.1rem 0.9rem; align-items: center; font-size: 0.82rem; min-height: 1.5rem; }
+.legend-item { display: inline-flex; align-items: center; gap: 0.3rem; }
+.legend-name { font-weight: 600; }
+.legend-value { color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 3.2rem; }
+.legend-x { border: none; background: none; padding: 0 0.2rem; color: var(--ink-2); line-height: 1; font-size: 1rem; }
+.legend-x:hover { color: var(--critical); background: none; }
+.swatch { width: 12px; height: 3px; border-radius: 2px; display: inline-block; }
+.swatch.s1 { background: var(--s1); } .swatch.s2 { background: var(--s2); } .swatch.s3 { background: var(--s3); }
+.swatch.s4 { background: var(--s4); } .swatch.s5 { background: var(--s5); } .swatch.s6 { background: var(--s6); }
+.plot.big .line { fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+.plot.big .band { stroke: none; fill-opacity: 0.28; }
+.plot.big .s1 .line { stroke: var(--s1); } .plot.big .s1 .band, .plot.big .s1 .dot { fill: var(--s1); }
+.plot.big .s2 .line { stroke: var(--s2); } .plot.big .s2 .band, .plot.big .s2 .dot { fill: var(--s2); }
+.plot.big .s3 .line { stroke: var(--s3); } .plot.big .s3 .band, .plot.big .s3 .dot { fill: var(--s3); }
+.plot.big .s4 .line { stroke: var(--s4); } .plot.big .s4 .band, .plot.big .s4 .dot { fill: var(--s4); }
+.plot.big .s5 .line { stroke: var(--s5); } .plot.big .s5 .band, .plot.big .s5 .dot { fill: var(--s5); }
+.plot.big .s6 .line { stroke: var(--s6); } .plot.big .s6 .band, .plot.big .s6 .dot { fill: var(--s6); }
+
+.picker { position: absolute; inset: 0.5rem; z-index: 10; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+.picker-head { display: flex; gap: 0.5rem; padding: 0.6rem; border-bottom: 1px solid var(--line); }
+.picker-head input { flex: 1; }
+.picker-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(9rem, 2fr) 3fr; }
+.picker-types { list-style: none; margin: 0; padding: 0.3rem; overflow: auto; border-right: 1px solid var(--line); }
+.picker-types button { width: 100%; display: flex; justify-content: space-between; gap: 0.5rem; border: none; background: none; text-align: left; padding: 0.25rem 0.5rem; overflow-wrap: anywhere; }
+.picker-types button.active { background: var(--selected); }
+.picker-fields { overflow: auto; padding: 0.5rem 0.8rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.picker-fields .check span:first-of-type { overflow-wrap: anywhere; }
+.picker-foot { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; padding: 0.6rem; border-top: 1px solid var(--line); }
+.picker-foot select { max-width: 14rem; }

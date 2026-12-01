@@ -75,7 +75,7 @@ guesses, not commitments. Total: about 14 weeks.
 | Replay page: video, shared clock, scrubber with video extent and event ticks, plots with playback line and click-to-seek, event list with seek, speed, keyboard | Done in a first form; checked in a browser on sample data |
 | Placing a video by hand: nudges and "Picture is now" | Done; stands in for M4's automatic sync |
 | Video thumbnail with a play mark as the flight's picture in table and cards | Done |
-| Plot stack with presets, field picker, zoom and pan, `series_get` | Open; the replay shows the canonical overview signals only |
+| Plot stack: any logged numeric series (`series_index`, `series_get` with one min/max bucket per pixel of the visible range), up to 6 series per plot, wheel zoom, drag pan, follow playback, presets on the canonical signals, picker by message type, field and instance, plots remembered per autopilot | Done; queries take 9 to 15 ms on a 28-minute log; checked in a browser on sample data. Not yet: saving named presets, a value axis fixed by the user, reordering plots |
 | Map marker with heading, follow mode; mode bands on the timeline; several videos per flight in the player; resizable panes | Open |
 
 ## M0 spikes

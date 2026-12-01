@@ -4,15 +4,14 @@
 // The clock is flight time in seconds since the start of the log. While the video is playing
 // and covers the current time, the video is the clock, so picture and plots cannot drift apart.
 // Outside the video, or without one, a timer moves the clock.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, errorText, fileUrl, onEvent, pickVideos,
-  type EventRow, type FlightDetail, type Overview, type VideoDone, type VideoProgress, type VideoRow,
+  type EventRow, type FlightDetail, type VideoDone, type VideoProgress, type VideoRow,
 } from "./api";
-import { clock, lengthIn, speedIn, startText } from "./format";
-import { OverviewPlot } from "./widgets";
+import { clock, startText } from "./format";
+import PlotStack from "./PlotStack";
 
-const SIGNALS = ["alt_rel", "batt_v", "throttle", "speed", "roll", "pitch"];
 const RATES = [0.5, 1, 2, 4, 8];
 const PLOTS_MIN = 300;
 const EVENT_ICON: Record<EventRow["kind"], string> = {
@@ -37,12 +36,10 @@ export default function Replay(props: {
   const { flightId } = props;
   const [flight, setFlight] = useState<FlightDetail | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
-  const [overview, setOverview] = useState<Overview | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
-  const [hover, setHover] = useState<number | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoFailed, setVideoFailed] = useState(false);
   const [progress, setProgress] = useState<VideoProgress | null>(null);
@@ -86,11 +83,10 @@ export default function Replay(props: {
   };
 
   const load = useCallback(() => {
-    return Promise.all([api.flight(flightId), api.events(flightId), api.overview(flightId, SIGNALS, 1200)])
-      .then(([f, e, o]) => {
+    return Promise.all([api.flight(flightId), api.events(flightId)])
+      .then(([f, e]) => {
         setFlight(f);
         setEvents(e);
-        setOverview(o);
       })
       .catch((err) => setFailure(errorText(err)));
   }, [flightId]);
@@ -240,23 +236,6 @@ export default function Replay(props: {
     setPlaying(false);
     api.removeVideo(video.file_id).then(() => { load(); props.onChanged(); }).catch((err) => setFailure(errorText(err)));
   };
-
-  const plots = useMemo(() => {
-    if (!overview) return [];
-    const [perMetre, lengthUnit] = lengthIn(1);
-    const [perMs, speedUnit] = speedIn(1);
-    const all = [
-      { signal: "alt_rel", title: "Height", unit: lengthUnit, digits: lengthUnit === "ft" ? 0 : 1, factor: perMetre },
-      { signal: "batt_v", title: "Battery", unit: "V", digits: 2, factor: 1 },
-      { signal: "throttle", title: "Throttle", unit: "", digits: 2, factor: 1 },
-      { signal: "speed", title: "Ground speed", unit: speedUnit, digits: 1, factor: perMs },
-      { signal: "roll", title: "Roll", unit: "°", digits: 1, factor: 1 },
-      { signal: "pitch", title: "Pitch", unit: "°", digits: 1, factor: 1 },
-    ];
-    return all
-      .filter((p) => overview.signals[p.signal]?.some((v) => v != null))
-      .map((p) => ({ ...p, values: overview.signals[p.signal].map((v) => (v == null ? null : v * p.factor)) }));
-  }, [overview]);
 
   if (!flight) {
     return (
@@ -408,11 +387,8 @@ export default function Replay(props: {
             if (e.key === "ArrowRight") { e.stopPropagation(); resizeTo(plotsWidth - 40); }
           }} />
         <div className="replay-right" style={{ width: clampWidth(plotsWidth) }}>
-          {plots.map((p) => (
-            <OverviewPlot key={p.signal} title={p.title} unit={p.unit} digits={p.digits} t={overview!.t_s} values={p.values}
-              events={events} cursor={hover} onCursor={setHover} now={t} onPick={seek} />
-          ))}
-          {plots.length === 0 && <p className="muted">This log has none of the signals plotted here.</p>}
+          <PlotStack flightId={flightId} autopilot={flight.autopilot ?? ""} duration={duration} now={t} events={events}
+            videoRange={video ? [start, start + videoLength] : null} onSeek={seek} />
         </div>
       </div>
     </div>

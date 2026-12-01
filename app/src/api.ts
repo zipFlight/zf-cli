@@ -82,6 +82,25 @@ export type VideoRow = {
   thumb_path: string | null;
   original_in_library: boolean;
 };
+export type FieldInfo = { name: string; unit: string | null; numeric: boolean };
+/** One message type of a flight and what can be plotted from it. */
+export type SeriesInfo = {
+  msg_type: string;
+  rows: number;
+  rate_hz: number | null;
+  instances: number[];
+  fields: FieldInfo[];
+};
+export type SeriesRequest = {
+  msg_type: string;
+  field: string;
+  instance: number | null;
+  from_s: number;
+  to_s: number;
+  buckets: number;
+};
+/** A series reduced to buckets, each with its lowest and highest value. */
+export type SeriesData = { t_s: number[]; min: number[]; max: number[]; samples: number };
 export type VideoProgress = {
   job_id: number;
   flight_id: string;
@@ -175,6 +194,8 @@ export const api = {
   deleteFlight: (flightId: string) => call<void>("flight_delete", { flightId }),
   overview: (flightId: string, signals: string[], buckets: number) =>
     call<Overview>("flight_overview", { flightId, signals, buckets }),
+  seriesIndex: (flightId: string) => call<SeriesInfo[]>("series_index", { flightId }),
+  series: (flightId: string, request: SeriesRequest) => call<SeriesData>("series_get", { flightId, request }),
   importPaths: (paths: string[], options: ImportOptions) => call<number>("import_paths", { paths, options }),
   cancelJob: (jobId: number) => call<void>("job_cancel", { jobId }),
   /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */

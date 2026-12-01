@@ -228,6 +228,58 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
         if (row) { row.videos = videos[id].length; if (row.videos === 0) row.video_thumb = null; }
       }
       return null;
+    case "series_index": {
+      const field = (name: string, unit: string | null = null) => ({ name, unit, numeric: true });
+      const f = find();
+      const signals = ["roll", "pitch", "yaw", "alt_rel", "batt_v", "batt_a", "throttle", "motor1", "motor2", "motor3", "motor4",
+        "vibe_x", "vibe_y", "vibe_z", "rc_roll", "rc_pitch", "rc_thr", "rc_yaw"];
+      return [
+        { msg_type: "Signals", rows: Math.round(f.duration_s * 10), rate_hz: 10, instances: [], fields: [...signals.map((s) => field(s)), ...(f.track_preview ? [field("speed", "m/s")] : [])] },
+        { msg_type: "ATT", rows: Math.round(f.duration_s * 10), rate_hz: 10, instances: [], fields: [field("DesRoll", "deg"), field("Roll", "deg"), field("DesPitch", "deg"), field("Pitch", "deg"), field("Yaw", "degheading")] },
+        { msg_type: "BAT", rows: Math.round(f.duration_s * 10), rate_hz: 10, instances: [0], fields: [field("Volt", "V"), field("Curr", "A"), field("CurrTot", "mAh")] },
+        { msg_type: "IMU", rows: Math.round(f.duration_s * 50), rate_hz: 25, instances: [0, 1], fields: [field("GyrX", "rad/s"), field("GyrY", "rad/s"), field("GyrZ", "rad/s"), field("AccX", "m/s/s"), field("AccY", "m/s/s"), field("AccZ", "m/s/s")] },
+        { msg_type: "MSG", rows: 30, rate_hz: null, instances: [], fields: [{ name: "Message", unit: null, numeric: false }] },
+        { msg_type: "RCOU", rows: Math.round(f.duration_s * 10), rate_hz: 10, instances: [], fields: [1, 2, 3, 4].map((n) => field(`C${n}`, "PWM")) },
+      ];
+    }
+    case "series_get": {
+      // A made-up but stable signal per field: detail appears when zooming in, as with real data.
+      const f = find();
+      const r = args.request as { msg_type: string; field: string; instance: number | null; from_s: number; to_s: number; buckets: number };
+      let seed = 0;
+      for (const ch of r.msg_type + r.field + (r.instance ?? "")) seed = (seed * 31 + ch.charCodeAt(0)) % 9973;
+      const value = (t: number) => {
+        const x = t / Math.max(f.duration_s, 1);
+        if (r.field === "batt_v" || r.field === "Volt") return 8.2 - 2.0 * x ** 1.4 + 0.03 * Math.sin(t * 1.7);
+        if (r.field === "alt_rel") return (f.max_alt_m ?? 5) * Math.min(1, x * 12, (1 - x) * 25) * (0.75 + 0.25 * Math.sin(t / 37));
+        if (r.field === "throttle") return 0.22 + 0.11 * x + 0.02 * Math.sin(t / 3) + 0.01 * Math.sin(t * 9);
+        if (/^(motor|C)\d$/.test(r.field)) return 1400 + 120 * x + 40 * Math.sin(t / 2 + seed) + 25 * Math.sin(t * 13 + seed);
+        const a = 3 + (seed % 7);
+        return a * Math.sin(t / (5 + (seed % 11)) + seed) + (a / 4) * Math.sin(t * (4 + (seed % 5))) + (a / 10) * Math.sin(t * 31 + seed);
+      };
+      const from = Math.max(0, r.from_s);
+      const to = Math.min(f.duration_s, r.to_s);
+      const rate = r.msg_type === "IMU" ? 25 : 10;
+      const samples = Math.max(0, Math.floor((to - from) * rate));
+      const n = Math.min(r.buckets, samples);
+      const out = { t_s: [] as number[], min: [] as number[], max: [] as number[], samples };
+      for (let i = 0; i < n; i++) {
+        const a = from + ((to - from) * i) / n;
+        const b = from + ((to - from) * (i + 1)) / n;
+        const per = Math.max(1, Math.min(12, Math.round((b - a) * rate)));
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let k = 0; k < per; k++) {
+          const v = value(a + ((b - a) * (k + 0.5)) / per);
+          lo = Math.min(lo, v);
+          hi = Math.max(hi, v);
+        }
+        out.t_s.push((a + b) / 2);
+        out.min.push(lo);
+        out.max.push(hi);
+      }
+      return out;
+    }
     case "import_paths": {
       const total = 4;
       for (let i = 0; i <= total; i++) {

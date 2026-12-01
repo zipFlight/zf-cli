@@ -491,7 +491,10 @@ Built in M2: `app_info`, `library_open`, `library_info`, `flights_list` (filter 
 yet), `vehicles_list`, `tags_list`, `flight_get`, `events_list` (`min_severity`), `flight_update` (title,
 notes, location, rating, tags as the complete new set), `flight_delete`, `flight_overview` (canonical signals averaged into N
 buckets over the flight, as JSON), `import_paths` (files or folders; options `link`, `date`,
-`reimport`), `job_cancel`, and since M3 `video_attach` (`flight_id`, `paths[]`, `link`; events
+`reimport`), `job_cancel`, and since M3 `series_index` (per message type of a flight: rows, rate, instances, fields with
+units and whether numeric; the canonical signals appear first as type `Signals`), `series_get` (`flight_id`, `request` =
+`msg_type`, `field`, `instance`, `from_s`, `to_s`, `buckets`; returns `t_s[]`, `min[]`, `max[]` and the sample count, read
+from the min/max level file when a bucket is 40 ms or wider), `video_attach` (`flight_id`, `paths[]`, `link`; events
 `video://progress {job_id, flight_id, done, total, current, fraction}` and `video://done`),
 `video_set_offset` (`file_id`, `offset_us`), `video_remove`. `flight_get` includes `videos[]`
 with absolute paths of the playback copy and thumbnail for the asset protocol. Events: `job://progress {job_id, done, total, current}`,

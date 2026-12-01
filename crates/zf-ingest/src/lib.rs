@@ -6,14 +6,13 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod ardupilot;
 pub mod inspect;
 pub mod px4;
 
 pub use zf_model as model;
+pub use zf_model::CancelToken;
 use zf_model::{Event, LogKind, MsgSchema, Result, TimeUs, Value};
 
 /// ArduPilot DataFlash: every message starts with these two bytes.
@@ -22,24 +21,6 @@ const DATAFLASH_HEAD: [u8; 2] = [0xA3, 0x95];
 const DATAFLASH_FMT_ID: u8 = 0x80;
 /// PX4 ULog: file magic, followed by one version byte.
 const ULOG_MAGIC: [u8; 7] = [b'U', b'L', b'o', b'g', 0x01, 0x12, 0x35];
-
-/// Cooperative cancellation flag shared between a job and its parser.
-#[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
-
-impl CancelToken {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
 
 /// Totals a parser reports when it reaches the end of a log.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]

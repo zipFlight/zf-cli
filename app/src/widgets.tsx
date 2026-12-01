@@ -148,13 +148,16 @@ type PlotProps = {
   /** Time under the pointer, shared by the plots of one flight so their cursors line up. */
   cursor: number | null;
   onCursor: (t: number | null) => void;
+  /** Playback position in seconds, drawn as a line of its own; clicking the plot moves it. */
+  now?: number;
+  onPick?: (t: number) => void;
 };
 
 /**
  * One signal over the whole flight. One series, so the title names it and there is no legend.
  * Serious events are ticks along the top; the pointer shows the value at its time.
  */
-export function OverviewPlot({ title, unit, digits, t, values, events, cursor, onCursor }: PlotProps) {
+export function OverviewPlot({ title, unit, digits, t, values, events, cursor, onCursor, now, onPick }: PlotProps) {
   // Drawn at the panel's real width, so a wider panel shows more of the curve at the same
   // text size instead of a magnified picture.
   const frame = useRef<HTMLDivElement>(null);
@@ -200,7 +203,14 @@ export function OverviewPlot({ title, unit, digits, t, values, events, cursor, o
     );
   }
   const { d, x, y, lo, hi, tEnd } = geometry;
-  const index = cursor == null ? -1 : Math.min(t.length - 1, Math.max(0, Math.round((cursor / tEnd) * t.length - 0.5)));
+  // The readout follows the pointer; without one, the playback position.
+  const shown = cursor ?? now ?? null;
+  const index = shown == null ? -1 : Math.min(t.length - 1, Math.max(0, Math.round((shown / tEnd) * t.length - 0.5)));
+  const timeAt = (e: React.PointerEvent | React.MouseEvent) => {
+    const box = ref.current!.getBoundingClientRect();
+    const s = (((e.clientX - box.left) / box.width) * width - left) / (width - left - 4);
+    return s >= 0 && s <= 1 ? s * tEnd : null;
+  };
   const at = index >= 0 ? values[index] : null;
   const move = (e: React.PointerEvent) => {
     const box = ref.current!.getBoundingClientRect();
@@ -215,7 +225,9 @@ export function OverviewPlot({ title, unit, digits, t, values, events, cursor, o
           {index >= 0 ? `${clock(t[index])}  ${at == null ? "–" : `${at.toFixed(digits)} ${unit}`}` : unit}
         </span>
       </div>
-      <svg ref={ref} width={width} height={height} viewBox={`0 0 ${width} ${height}`} onPointerMove={move} onPointerLeave={() => onCursor(null)}>
+      <svg ref={ref} width={width} height={height} viewBox={`0 0 ${width} ${height}`} onPointerMove={move}
+        onPointerLeave={() => onCursor(null)} style={onPick ? { cursor: "pointer" } : undefined}
+        onClick={(e) => { const at = timeAt(e); if (onPick && at != null) onPick(at); }}>
         {[hi - (hi - lo) * 0.08, lo + (hi - lo) * 0.08].map((v) => (
           <g key={v}>
             <line className="grid" x1={left} x2={width - 4} y1={y(v)} y2={y(v)} />
@@ -230,7 +242,8 @@ export function OverviewPlot({ title, unit, digits, t, values, events, cursor, o
           </line>
         ))}
         <path className="series" d={d} />
-        {index >= 0 && <line className="cursor" x1={x(t[index])} x2={x(t[index])} y1={top} y2={height - bottom} />}
+        {now != null && <line className="now" x1={x(Math.min(now, tEnd))} x2={x(Math.min(now, tEnd))} y1={top} y2={height - bottom} />}
+        {cursor != null && index >= 0 && <line className="cursor" x1={x(t[index])} x2={x(t[index])} y1={top} y2={height - bottom} />}
         {index >= 0 && at != null && <circle className="cursor-dot" cx={x(t[index])} cy={y(at)} r={4} />}
       </svg>
     </div>

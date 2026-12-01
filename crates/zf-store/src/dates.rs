@@ -100,6 +100,28 @@ pub fn parse_user_date(text: &str) -> Option<i64> {
     unix_us(y, m, d, hour.parse().ok()?, minute.parse().ok()?)
 }
 
+/// Parses a UTC timestamp as cameras write it into video files: `2026-11-29T12:59:27.000000Z`.
+/// Returns Unix microseconds. Timestamps with another zone than `Z` are not accepted; a zero
+/// date, which some cameras write when their clock was never set, is not either.
+pub fn parse_rfc3339_utc(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (y, m, d) = leading_date(text)?;
+    let time = text
+        .get(10..)?
+        .strip_prefix(['T', ' '])?
+        .strip_suffix('Z')?;
+    let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
+    let mut parts = clock.split(':');
+    let (hour, minute, second) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let second: i64 = second.parse().ok().filter(|s| (0..=60).contains(s))?;
+    let micros: i64 = format!("{fraction:0<6}").get(..6)?.parse().ok()?;
+    let base = unix_us(y, m, d, hour.parse().ok()?, minute.parse().ok()?)?;
+    Some(base + second * 1_000_000 + micros)
+}
+
 /// Looks for a date in the file name, then in each folder name from the nearest one upwards.
 /// A name counts when it starts with a date or contains one after a separator, as in
 /// `2026-11-29`, `2026-11-29 beach` or `flights_2026-11-29`. Returns Unix microseconds of that
@@ -180,6 +202,26 @@ mod tests {
         assert_eq!(date_from_path(Path::new("/logs/2026-13-40/83.BIN")), None);
         assert_eq!(date_from_path(Path::new("/logs/12026-11-29/83.BIN")), None);
         assert_eq!(date_from_path(Path::new("/logs/2026-11-291/83.BIN")), None);
+    }
+
+    #[test]
+    fn parses_camera_timestamps() {
+        let base = unix_us(2026, 11, 29, 12, 59).unwrap();
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-29T12:59:27.000000Z"),
+            Some(base + 27_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-29T12:59:27Z"),
+            Some(base + 27_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2026-11-29T12:59:27.5Z"),
+            Some(base + 27_500_000)
+        );
+        assert_eq!(parse_rfc3339_utc("2026-11-29T12:59:27+01:00"), None);
+        assert_eq!(parse_rfc3339_utc("1904-01-01T00:00:00.000000Z"), None);
+        assert_eq!(parse_rfc3339_utc("2026-11-29"), None);
     }
 
     #[test]

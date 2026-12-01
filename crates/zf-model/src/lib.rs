@@ -4,7 +4,28 @@
 //! This crate has no I/O and no dependency on Tauri, so every front end
 //! (desktop shell, CLI, later an MCP server or mobile shell) can use it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
+
+/// Cooperative cancellation flag shared between a job and the work it runs.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 /// Log time in microseconds, as recorded by the autopilot (time since boot).
 /// Every telemetry sample carries one.

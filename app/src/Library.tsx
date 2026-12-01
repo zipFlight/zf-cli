@@ -7,6 +7,7 @@ import {
 } from "./api";
 import ErrorBoundary from "./ErrorBoundary";
 import FlightPanel from "./FlightPanel";
+import Replay from "./Replay";
 import { distance, duration, fixed, height, startText } from "./format";
 import { Badges, FlightThumb, Stars, Tags } from "./widgets";
 
@@ -65,6 +66,7 @@ export default function Library(props: {
     }
   };
   const [selected, setSelected] = useState<string | null>(null);
+  const [replay, setReplay] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [progress, setProgress] = useState<JobProgress | null>(null);
   const [result, setResult] = useState<JobDone | null>(null);
@@ -159,6 +161,15 @@ export default function Library(props: {
   const filtered = Object.values(filter).some((v) => (Array.isArray(v) ? v.length > 0 : Boolean(v)));
   const empty = props.library.flights === 0;
 
+  if (replay) {
+    return (
+      <ErrorBoundary what="The replay" onLeave={() => setReplay(null)} leaveLabel="Back to the library">
+        <Replay flightId={replay} copyVideos={copyLogs} onBack={() => setReplay(null)}
+          onChanged={() => { load(); onLibraryChanged(); }} />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <div ref={container} className={`library ${selected ? "with-panel" : ""} ${dragging ? "resizing" : ""}`}>
       <div className="main">
@@ -246,7 +257,7 @@ export default function Library(props: {
                 const start = startText(f);
                 return (
                   <div key={f.flight_id} className={`card ${f.flight_id === selected ? "selected" : ""}`} role="button" tabIndex={0}
-                    onClick={() => setSelected(f.flight_id)}
+                    onClick={() => setSelected(f.flight_id)} onDoubleClick={() => setReplay(f.flight_id)}
                     onKeyDown={(e) => e.key === "Enter" && setSelected(f.flight_id)}>
                     <FlightThumb f={f} size={236} wide />
                     <div className="card-title">{f.title ?? "Untitled"} <Stars value={f.rating} /></div>
@@ -289,7 +300,7 @@ export default function Library(props: {
                   const start = startText(f);
                   return (
                     <tr key={f.flight_id} className={f.flight_id === selected ? "selected" : ""} tabIndex={0}
-                      onClick={() => setSelected(f.flight_id)}
+                      onClick={() => setSelected(f.flight_id)} onDoubleClick={() => setReplay(f.flight_id)}
                       onKeyDown={(e) => e.key === "Enter" && setSelected(f.flight_id)}>
                       <td className="thumb-cell"><FlightThumb f={f} /></td>
                       <td className="nowrap">
@@ -369,7 +380,7 @@ export default function Library(props: {
           }} />
       )}
       {selected && (
-        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} knownTags={tags.map((t) => t.tag)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
+        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} knownTags={tags.map((t) => t.tag)} onReplay={() => setReplay(selected)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
       )}
     </div>
   );

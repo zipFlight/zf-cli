@@ -85,7 +85,10 @@ is the reference where it differs from the draft below. The differences:
   itself (`STAT_*`, `*_GND_PRESS`, `*_CALTEMP`, gyro offsets, `MOT_THST_HOVER`). With them, no two
   flights would share a config. The per-flight `params.param` keeps every parameter.
 - Vehicles are matched by the board id in the log's boot messages.
-- `videos` and `jobs` are not created yet; they arrive with M3 and M2.
+- `videos` exists since schema version 4 as below, plus `flight_id` and `created_utc` (the
+  camera's clock). `offset_us` is the log time at which the video starts; `sync_method` is
+  `none`, `metadata` or `manual` until M4 adds `audio` and `motion`. There is no `jobs` table:
+  jobs live in the app's memory only.
 - Schema changes are numbered steps in `schema.rs` (`MIGRATIONS`). Opening a library applies the
   steps it lacks, each in its own transaction; a library from a newer build is refused.
   Version 2 added `flights.start_source`; version 3 added `flights.alt_preview` (64 mean heights
@@ -488,7 +491,10 @@ Built in M2: `app_info`, `library_open`, `library_info`, `flights_list` (filter 
 yet), `vehicles_list`, `tags_list`, `flight_get`, `events_list` (`min_severity`), `flight_update` (title,
 notes, location, rating, tags as the complete new set), `flight_delete`, `flight_overview` (canonical signals averaged into N
 buckets over the flight, as JSON), `import_paths` (files or folders; options `link`, `date`,
-`reimport`), `job_cancel`. Events: `job://progress {job_id, done, total, current}`,
+`reimport`), `job_cancel`, and since M3 `video_attach` (`flight_id`, `paths[]`, `link`; events
+`video://progress {job_id, flight_id, done, total, current, fraction}` and `video://done`),
+`video_set_offset` (`file_id`, `offset_us`), `video_remove`. `flight_get` includes `videos[]`
+with absolute paths of the playback copy and thumbnail for the asset protocol. Events: `job://progress {job_id, done, total, current}`,
 `job://done {job_id, imported, already_there, dated, undated, failed[], cancelled, flight_ids}`,
 `library://changed`. Errors are `{code, message}`.
 

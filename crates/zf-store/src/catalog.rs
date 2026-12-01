@@ -115,6 +115,7 @@ impl Catalog {
         };
         self.conn.execute_batch("BEGIN")?;
         let tables = [
+            "videos",
             "events",
             "series_instances",
             "series_fields",

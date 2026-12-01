@@ -9,7 +9,9 @@ Websites: zipflight.org, zipflight.eu
 ## Status
 
 Milestone M2 (library UI), first slice. ArduPilot (`.bin`) and PX4 (`.ulg`) logs import into a library, from the command line or in the desktop app. The app lists,
-filters and edits flights and shows an overview of each; there is no video or replay yet. See
+filters and edits flights, shows them on a map, and replays a flight with its video, plots and
+events on one clock. Attaching a video needs `ffmpeg` and `ffprobe` on the `PATH` (or `ZF_FFMPEG`
+and `ZF_FFPROBE`). See
 [docs/MVP_PLAN.md](docs/MVP_PLAN.md).
 
 ```
@@ -17,6 +19,7 @@ zf import --library ~/ZipFlight ~/logs/*.BIN   # add --link to leave the origina
 zf list   --library ~/ZipFlight
 zf verify --library ~/ZipFlight --hashes
 zf remove --library ~/ZipFlight <flight id>
+zf video  --library ~/ZipFlight <flight id> ~/videos/dvr.mp4
 ```
 
 A log without GPS time carries no date. `zf import` then uses `--date 2026-11-29` (optionally
@@ -33,8 +36,9 @@ an older build get files that newer builds add.
 | `crates/zf-model` | Shared types: time model, log schemas, events, errors |
 | `crates/zf-ingest` | Log parser interface, format detection, the ArduPilot DataFlash parser and the PX4 ULog reader |
 | `crates/zf-store` | The library: DuckDB catalog, Parquet telemetry, import, verify |
-| `crates/zf-sync`, `zf-media`, `zf-render` | Placeholders for later milestones |
-| `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`, `remove`) |
+| `crates/zf-media` | ffmpeg and ffprobe wrapper: probe, playback copy, thumbnail |
+| `crates/zf-sync`, `zf-render` | Placeholders for later milestones |
+| `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`, `remove`, `video`) |
 | `app/` | Desktop app: Tauri 2 shell in `app/src-tauri`, React frontend in `app/src` |
 | `spikes/` | M0 experiments, a separate Cargo workspace |
 | `tools/` | [ap2mcap.py](tools/README.md), the ArduPilot-to-MCAP converter |

@@ -11,6 +11,7 @@ pub mod parquet_sink;
 pub mod query;
 pub mod schema;
 pub mod summary;
+pub mod video;
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,8 @@ pub use query::{
     EventRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, LibraryInfo,
     Overview, SortKey, TagRow, VehicleRow,
 };
+pub use video::{PreparedVideo, VideoPlan, VideoRow, prepare_video};
+pub use zf_media::Tools as MediaTools;
 pub use zf_model as model;
 
 const CATALOG_FILE: &str = "catalog.duckdb";

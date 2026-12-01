@@ -5,10 +5,37 @@
 //! inside a transaction, which gets in the way of replacing a flight's rows in one go.
 
 /// Version written by this build.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// Every schema step, oldest first. A new library runs them all; an older one runs what it lacks.
-pub const MIGRATIONS: &[(i32, &str)] = &[(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)];
+pub const MIGRATIONS: &[(i32, &str)] = &[
+    (1, SCHEMA_V1),
+    (2, SCHEMA_V2),
+    (3, SCHEMA_V3),
+    (4, SCHEMA_V4),
+];
+
+/// Version 4: videos attached to flights. The file itself is a row of `files` with role `video`.
+pub const SCHEMA_V4: &str = r#"
+CREATE TABLE videos (
+  file_id      VARCHAR PRIMARY KEY,   -- files.file_id
+  flight_id    VARCHAR NOT NULL,
+  duration_s   DOUBLE,                -- of the playback copy
+  width        INTEGER,               -- of the original
+  height       INTEGER,
+  fps          DOUBLE,
+  codec        VARCHAR,
+  has_audio    BOOLEAN,
+  created_utc  TIMESTAMP,             -- the camera's clock, when the file carries it
+  offset_us    BIGINT NOT NULL,       -- log time (t_us) at which the video starts
+  drift_ppm    DOUBLE NOT NULL DEFAULT 0,
+  sync_method  VARCHAR NOT NULL,      -- none | metadata | manual (audio and motion come with M4)
+  sync_conf    DOUBLE,
+  proxy_path   VARCHAR NOT NULL,      -- relative to the flight directory
+  thumb_path   VARCHAR
+);
+CREATE INDEX videos_by_flight ON videos (flight_id);
+"#;
 
 /// Version 3: a small height profile per flight, for list thumbnails of flights without a GPS
 /// track. Filled in when a flight is imported, and for older flights when the library is opened.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Sample data for working on the screens in a browser, without the desktop shell.
 // Never loaded inside the app.
-import type { EventRow, FlightDetail, FlightFilter, FlightRow, FlightSort, JobDone, Overview } from "./api";
+import type { EventRow, FlightDetail, FlightFilter, FlightRow, FlightSort, JobDone, Overview, VideoRow } from "./api";
 
 function track(n: number, lat: number, lon: number, size: number, turns: number): [number, number][] {
   return Array.from({ length: n }, (_, i) => {
@@ -58,6 +58,14 @@ for (let i = 0; i < 24; i++) {
     track_preview: track(90, 45.0004 + (i % 4) * 0.0002, 7.0003 - (i % 3) * 0.0003, 0.0006 + (i % 5) * 0.0002, 1.2 + (i % 6) * 0.45),
   }));
 }
+// Videos per flight. `/sample.mp4` only plays when such a file is served next to the page.
+const videos: Record<string, VideoRow[]> = {};
+const sampleVideo = (flightId: string, n: number): VideoRow => ({
+  file_id: `v${flightId}${n}`, flight_id: flightId, name: "dvr.mp4", duration_s: 60, width: 1280, height: 720, fps: 30,
+  codec: "h264", has_audio: false, offset_us: 20e6, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
+  thumb_path: null, original_in_library: true,
+});
+
 const notes: Record<string, string> = {
   "53fb9a00e3813afd": "New battery pack, camera on board, no GPS. Same half hour as the flight before.",
 };
@@ -148,7 +156,9 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
     last_t_us: f.duration_s * 1e6, messages: Math.round(f.duration_s * 470), skipped_bytes: 0, imported_at: "2026-11-30 19:10:02",
     files: [{ role: "log", name: `${f.title}.BIN`, orig_path: `/home/you/logs/${f.title}.BIN`, bytes: Math.round(f.duration_s * 18900), linked: false }],
     series: ["ATT", "BARO", "BAT", "CTUN", "IMU", "RCIN", "RCOU", "VIBE"].map((m) => ({ msg_type: m, rows: Math.round(f.duration_s * 10), rate_hz: 10, fields: 9 })),
+    videos: videos[f.flight_id] ?? [],
   });
+  const allVideos = () => Object.values(videos).flat();
   switch (command) {
     case "app_info":
       return { name: "ZipFlight", version: "0.1.0", license: "AGPL-3.0-or-later", library_path: library, default_library_path: "/home/you/ZipFlight" };
@@ -188,6 +198,30 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       return null;
     case "flight_overview":
       return overview(find(), args.signals as string[], Number(args.buckets));
+    case "video_attach": {
+      const flightId = String(args.flightId);
+      for (let i = 0; i <= 10; i++) {
+        setTimeout(() => {
+          emit("video://progress", { job_id: 2, flight_id: flightId, done: 0, total: 1, current: "/sample/dvr.mp4", fraction: i / 10 });
+          if (i === 10) {
+            const v = sampleVideo(flightId, (videos[flightId] ?? []).length);
+            (videos[flightId] ??= []).push(v);
+            emit("video://done", { job_id: 2, flight_id: flightId, attached: [v], failed: [], cancelled: false });
+          }
+        }, 150 * (i + 1));
+      }
+      return 2;
+    }
+    case "video_set_offset": {
+      const v = allVideos().find((x) => x.file_id === args.fileId);
+      if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
+      v.offset_us = Number(args.offsetUs);
+      v.sync_method = "manual";
+      return v;
+    }
+    case "video_remove":
+      for (const id of Object.keys(videos)) videos[id] = videos[id].filter((x) => x.file_id !== args.fileId);
+      return null;
     case "import_paths": {
       const total = 4;
       for (let i = 0; i <= total; i++) {

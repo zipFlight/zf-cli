@@ -161,6 +161,8 @@ pub struct FlightDetail {
     pub imported_at: String,
     pub files: Vec<FileRow>,
     pub series: Vec<SeriesRow>,
+    /// Filled in by [`Library::flight`]; the catalog alone does not know absolute paths.
+    pub videos: Vec<crate::video::VideoRow>,
 }
 
 /// Changes to the fields a user edits. A field left out stays as it is; an empty text or a
@@ -442,6 +444,7 @@ impl Catalog {
             imported_at: r.get(31)?,
             files: Vec::new(),
             series: Vec::new(),
+            videos: Vec::new(),
         };
         let mut stmt = conn.prepare(
             "SELECT role, orig_name, orig_path, bytes, linked FROM files WHERE flight_id = ?
@@ -589,6 +592,15 @@ impl Catalog {
 }
 
 impl Library {
+    /// Everything about one flight, videos included.
+    pub fn flight(&self, flight_id: &str) -> Result<Option<FlightDetail>> {
+        let Some(mut detail) = self.catalog().flight_detail(flight_id)? else {
+            return Ok(None);
+        };
+        detail.videos = self.videos(flight_id)?;
+        Ok(Some(detail))
+    }
+
     pub fn info(&self) -> Result<LibraryInfo> {
         let (flights, total_duration_s): (i64, f64) = self.catalog().connection().query_row(
             "SELECT count(*), coalesce(sum(duration_s), 0) FROM flights",

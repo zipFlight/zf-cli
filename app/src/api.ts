@@ -56,6 +56,41 @@ export type FlightDetail = FlightRow & {
   imported_at: string;
   files: { role: string; name: string | null; orig_path: string | null; bytes: number | null; linked: boolean }[];
   series: { msg_type: string; rows: number; rate_hz: number | null; fields: number }[];
+  videos: VideoRow[];
+};
+export type VideoRow = {
+  file_id: string;
+  flight_id: string;
+  name: string | null;
+  duration_s: number;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string | null;
+  has_audio: boolean;
+  /** Log time at which the video starts, microseconds. */
+  offset_us: number;
+  drift_ppm: number;
+  sync_method: "none" | "metadata" | "manual";
+  /** Absolute paths on this computer. */
+  proxy_path: string;
+  thumb_path: string | null;
+  original_in_library: boolean;
+};
+export type VideoProgress = {
+  job_id: number;
+  flight_id: string;
+  done: number;
+  total: number;
+  current: string | null;
+  fraction: number;
+};
+export type VideoDone = {
+  job_id: number;
+  flight_id: string;
+  attached: VideoRow[];
+  failed: { path: string; code: string; message: string }[];
+  cancelled: boolean;
 };
 export type EventRow = {
   event_id: number;
@@ -137,6 +172,11 @@ export const api = {
     call<Overview>("flight_overview", { flightId, signals, buckets }),
   importPaths: (paths: string[], options: ImportOptions) => call<number>("import_paths", { paths, options }),
   cancelJob: (jobId: number) => call<void>("job_cancel", { jobId }),
+  attachVideos: (flightId: string, paths: string[], link: boolean) =>
+    call<number>("video_attach", { flightId, paths, link }),
+  setVideoOffset: (fileId: string, offsetUs: number) =>
+    call<VideoRow>("video_set_offset", { fileId, offsetUs: Math.round(offsetUs) }),
+  removeVideo: (fileId: string) => call<void>("video_remove", { fileId }),
 };
 
 /** Subscribes to a backend event; returns the function that ends the subscription. */
@@ -158,6 +198,26 @@ export async function pickLogs(folder: boolean): Promise<string[]> {
     : await open({ multiple: true, filters: [{ name: "Flight logs", extensions: ["bin", "BIN", "ulg", "ULG"] }] });
   if (!picked) return [];
   return Array.isArray(picked) ? picked : [picked];
+}
+
+/** Lets the user pick video files. Empty when they cancel. */
+export async function pickVideos(): Promise<string[]> {
+  if (!inDesktopApp) return ["/sample/dvr.mp4"];
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const extensions = ["mp4", "mov", "mkv", "avi", "m4v", "ts", "webm"];
+  const picked = await open({
+    multiple: true,
+    filters: [{ name: "Videos", extensions: [...extensions, ...extensions.map((e) => e.toUpperCase())] }],
+  });
+  if (!picked) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
+/** The address the webview can load a file on this computer from. */
+export async function fileUrl(path: string): Promise<string> {
+  if (!inDesktopApp) return path;
+  const { convertFileSrc } = await import("@tauri-apps/api/core");
+  return convertFileSrc(path);
 }
 
 export async function pickFolder(): Promise<string | null> {

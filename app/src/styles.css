@@ -299,3 +299,31 @@ button.tag:hover { border-color: var(--series); color: var(--ink); background: v
 .timeline .handle:focus-visible::before, .timeline .handle:hover::before { background: var(--series); }
 .timeline-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .timeline-text .link { margin-left: 0.5rem; }
+
+.replay { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.replay-head { display: flex; gap: 0.8rem; align-items: center; padding: 0.5rem 1rem; }
+.mode-now { padding: 0.1rem 0.6rem; border-radius: 999px; border: 1px solid var(--axis); font-size: 0.86rem; }
+.replay-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 1rem; padding: 0 1rem 1rem; }
+.replay-left, .replay-right { min-height: 0; overflow: auto; }
+.replay-right { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.8rem; }
+.stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; max-height: 56vh; width: 100%; display: grid; place-items: center; }
+.stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.stage-note { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 0.6rem; align-items: center; justify-content: center; color: #cfcfcf; text-align: center; padding: 1rem; }
+.stage-note .muted { color: #9c9c9c; }
+.stage-note progress { width: 16rem; accent-color: var(--series); }
+.transport { display: flex; gap: 0.8rem; align-items: center; margin: 0.6rem 0 0.4rem; }
+.transport .play { width: 2.6rem; }
+.transport .time { font-variant-numeric: tabular-nums; }
+.scrubber { position: relative; height: 22px; border-radius: 4px; background: var(--line); cursor: pointer; touch-action: none; }
+.scrub-done { position: absolute; left: 0; top: 0; bottom: 0; background: var(--selected); border-radius: 4px 0 0 4px; pointer-events: none; }
+.scrub-video { position: absolute; bottom: 0; height: 5px; background: var(--series); border-radius: 2px; pointer-events: none; }
+.scrub-event { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--critical); }
+.scrub-head { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1.5px; background: var(--ink); border-radius: 2px; pointer-events: none; }
+.placement { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin: 0.7rem 0; font-size: 0.9rem; }
+.nudges { display: inline-flex; border: 1px solid var(--axis); border-radius: 6px; overflow: hidden; }
+.nudges button { border: none; border-radius: 0; border-left: 1px solid var(--axis); padding: 0.2rem 0.5rem; font-variant-numeric: tabular-nums; }
+.nudges button:first-child { border-left: none; }
+.replay-events { margin-top: 0.6rem; }
+.replay-events li.current { background: var(--selected); border-radius: 4px; }
+.replay-events .when { text-align: right; padding-right: 0.4rem; font-variant-numeric: tabular-nums; }
+.plot .now { stroke: var(--ink); stroke-width: 1.5; }

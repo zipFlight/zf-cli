@@ -14,6 +14,8 @@ pub enum StoreError {
     Arrow(#[from] arrow::error::ArrowError),
     #[error(transparent)]
     Log(#[from] zf_model::Error),
+    #[error(transparent)]
+    Media(zf_media::MediaError),
     #[error("{0}")]
     Invalid(String),
 }
@@ -26,6 +28,7 @@ impl StoreError {
             StoreError::Catalog(_) => "store.catalog",
             StoreError::Parquet(_) | StoreError::Arrow(_) => "store.parquet",
             StoreError::Log(e) => e.code(),
+            StoreError::Media(e) => e.code(),
             StoreError::Invalid(_) => "store.invalid",
         }
     }

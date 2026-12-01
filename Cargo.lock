@@ -5411,6 +5411,9 @@ dependencies = [
 name = "zf-media"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "zf-model",
 ]
 
@@ -5441,6 +5444,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zf-ingest",
+ "zf-media",
  "zf-model",
 ]
 

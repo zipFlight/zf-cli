@@ -69,6 +69,19 @@ enum Command {
         #[arg(required = true)]
         flights: Vec<String>,
     },
+    /// Attach videos to a flight. Makes a playback copy of each; needs ffmpeg.
+    Video {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Record where the originals are instead of copying them into the library.
+        #[arg(long)]
+        link: bool,
+        /// Flight id, as shown by `zf list`.
+        flight: String,
+        /// Video files.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Check a library against its catalog.
     Verify {
         #[arg(long, env = "ZF_LIBRARY")]
@@ -107,6 +120,12 @@ fn main() -> ExitCode {
             &paths,
         )),
         Command::Remove { library, flights } => report(remove(&library, &flights)),
+        Command::Video {
+            library,
+            link,
+            flight,
+            paths,
+        } => report(video(&library, link, &flight, &paths)),
         Command::List { library, json } => report(list(&library, json)),
         Command::Verify { library, hashes } => report(verify(&library, hashes)),
     }
@@ -231,6 +250,67 @@ fn list(library: &Path, json: bool) -> zf_store::Result<bool> {
     }
     println!("{} flights", flights.len());
     Ok(true)
+}
+
+fn video(library: &Path, link: bool, flight: &str, paths: &[PathBuf]) -> zf_store::Result<bool> {
+    use std::io::Write;
+    let tools = zf_store::MediaTools::find()?;
+    let mut lib = Library::open(library)?;
+    let mut all_ok = true;
+    for path in paths {
+        let mut shown = -1i32;
+        let mut progress = |fraction: f64| {
+            let percent = (fraction * 100.0) as i32;
+            if percent != shown {
+                shown = percent;
+                eprint!(
+                    "\r{}: making the playback copy {percent:3}%",
+                    path.display()
+                );
+                let _ = std::io::stderr().flush();
+            }
+        };
+        let result = lib.attach_video(
+            flight,
+            path,
+            link,
+            &tools,
+            &mut progress,
+            &CancelToken::new(),
+        );
+        eprint!("\r\x1b[K");
+        match result {
+            Ok(v) => println!(
+                "{}: attached, {} long, {}x{} at {:.1} fps{}; placed by: {}",
+                path.display(),
+                clock(v.duration_s),
+                v.width,
+                v.height,
+                v.fps,
+                if v.has_audio {
+                    ", with sound"
+                } else {
+                    ", silent"
+                },
+                match v.sync_method.as_str() {
+                    "metadata" => "the camera's clock",
+                    "manual" => "hand",
+                    _ => "nothing yet (starts with the log)",
+                }
+            ),
+            Err(err) => {
+                eprintln!("{}: {err} [{}]", path.display(), err.code());
+                all_ok = false;
+            }
+        }
+    }
+    Ok(all_ok)
+}
+
+/// Seconds as m:ss.
+fn clock(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 fn remove(library: &Path, flights: &[String]) -> zf_store::Result<bool> {

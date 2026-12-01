@@ -1,6 +1,508 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! ffmpeg and ffprobe wrapper: probe, proxy, thumbnail, encode. See docs/LLD.md section 10.
+//! ffmpeg and ffprobe wrapper: probe a video, make its playback copy, take a thumbnail.
+//! See docs/LLD.md section 10.
 //!
-//! Placeholder: implementation starts in a later milestone (docs/MVP_PLAN.md).
+//! The two programs are run as separate processes and never linked in. That keeps their
+//! licence apart from ours and lets a user point the app at their own build.
+//!
+//! Why a playback copy ("proxy") at all: cameras write what suits them (fragmented files,
+//! long gaps between keyframes, H.265, odd frame rates), and a webview seeks badly or not at
+//! all in such files. The proxy is H.264 at 720p or less with a keyframe every second and no
+//! B-frames, which every webview plays and seeks to the frame (decision 0001). Replay always
+//! uses the proxy; the original is kept for export.
 
-pub use zf_model as model;
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+pub use zf_model::CancelToken;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MediaError {
+    #[error(
+        "{0} was not found. Install ffmpeg (for example `sudo apt install ffmpeg`) or set {1} to its path"
+    )]
+    ToolMissing(&'static str, &'static str),
+    #[error("{tool} failed: {message}")]
+    Failed { tool: &'static str, message: String },
+    #[error("{0} has no video in it")]
+    NotVideo(String),
+    #[error("cancelled")]
+    Cancelled,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl MediaError {
+    /// Stable machine-readable code for the UI.
+    pub fn code(&self) -> &'static str {
+        match self {
+            MediaError::ToolMissing(..) => "media.tool_missing",
+            MediaError::Failed { .. } => "media.failed",
+            MediaError::NotVideo(_) => "media.not_video",
+            MediaError::Cancelled => "job.cancelled",
+            MediaError::Io(_) => "io",
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, MediaError>;
+
+/// Where the two programs are.
+#[derive(Debug, Clone)]
+pub struct Tools {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+}
+
+impl Tools {
+    /// Looks for the programs: `ZF_FFMPEG` and `ZF_FFPROBE` when set, else on the `PATH`.
+    /// Runs each once to make sure it starts.
+    pub fn find() -> Result<Self> {
+        let pick = |var: &'static str, name: &'static str| -> Result<PathBuf> {
+            let path = std::env::var_os(var).map_or_else(|| PathBuf::from(name), PathBuf::from);
+            let runs = Command::new(&path)
+                .arg("-version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if runs {
+                Ok(path)
+            } else {
+                Err(MediaError::ToolMissing(name, var))
+            }
+        };
+        Ok(Tools {
+            ffmpeg: pick("ZF_FFMPEG", "ffmpeg")?,
+            ffprobe: pick("ZF_FFPROBE", "ffprobe")?,
+        })
+    }
+}
+
+/// What a video file contains.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoInfo {
+    /// Seconds. Some cameras write files whose stated length is wrong; the playback copy's
+    /// length, measured after it is made, is the one to trust.
+    pub duration_s: f64,
+    pub width: u32,
+    pub height: u32,
+    /// Average frames per second. Unreliable for files that do not count their frames; the
+    /// playback copy does.
+    pub fps: f64,
+    pub codec: String,
+    pub has_audio: bool,
+    /// When the camera says the recording was made, as written in the file (RFC 3339, UTC).
+    pub creation_time: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProbeOutput {
+    #[serde(default)]
+    streams: Vec<ProbeStream>,
+    format: Option<ProbeFormat>,
+}
+
+#[derive(Deserialize)]
+struct ProbeStream {
+    codec_type: Option<String>,
+    codec_name: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    avg_frame_rate: Option<String>,
+    r_frame_rate: Option<String>,
+    duration: Option<String>,
+    nb_frames: Option<String>,
+    #[serde(default)]
+    disposition: std::collections::HashMap<String, i64>,
+    #[serde(default)]
+    tags: std::collections::HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct ProbeFormat {
+    duration: Option<String>,
+    #[serde(default)]
+    tags: std::collections::HashMap<String, String>,
+}
+
+/// `"30000/1001"` or `"25"` as a number; `None` for `0/0` and nonsense.
+fn rate(text: &str) -> Option<f64> {
+    let value = match text.split_once('/') {
+        Some((n, d)) => n.parse::<f64>().ok()? / d.parse::<f64>().ok()?,
+        None => text.parse().ok()?,
+    };
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+/// Reads ffprobe's JSON report.
+fn parse_probe(json: &str, name: &str) -> Result<VideoInfo> {
+    let failed = |message: String| MediaError::Failed {
+        tool: "ffprobe",
+        message,
+    };
+    let report: ProbeOutput =
+        serde_json::from_str(json).map_err(|err| failed(format!("unreadable report: {err}")))?;
+    let is = |s: &ProbeStream, kind: &str| s.codec_type.as_deref() == Some(kind);
+    // Cover art counts as a video stream; it is not one.
+    let video = report
+        .streams
+        .iter()
+        .find(|s| is(s, "video") && s.disposition.get("attached_pic").copied().unwrap_or(0) == 0)
+        .ok_or_else(|| MediaError::NotVideo(name.to_string()))?;
+    let seconds = |text: &Option<String>| text.as_deref().and_then(|t| t.parse::<f64>().ok());
+    let format_duration = report.format.as_ref().and_then(|f| seconds(&f.duration));
+    // Fragmented files often state a stream length that covers only the first fragment.
+    let duration_s = [format_duration, seconds(&video.duration)]
+        .into_iter()
+        .flatten()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .fold(0.0, f64::max);
+    let frames = video
+        .nb_frames
+        .as_deref()
+        .and_then(|n| n.parse::<f64>().ok());
+    let fps = match (frames, duration_s > 0.0) {
+        // Counted frames over the real length beat the stated rate for variable-rate files.
+        (Some(frames), true) if frames > 1.0 => Some(frames / duration_s),
+        _ => None,
+    }
+    .or_else(|| video.avg_frame_rate.as_deref().and_then(rate))
+    .or_else(|| video.r_frame_rate.as_deref().and_then(rate))
+    .unwrap_or(0.0);
+    let creation_time = video
+        .tags
+        .get("creation_time")
+        .or_else(|| {
+            report
+                .format
+                .as_ref()
+                .and_then(|f| f.tags.get("creation_time"))
+        })
+        .cloned();
+    Ok(VideoInfo {
+        duration_s,
+        width: video.width.unwrap_or(0),
+        height: video.height.unwrap_or(0),
+        fps,
+        codec: video.codec_name.clone().unwrap_or_default(),
+        has_audio: report.streams.iter().any(|s| is(s, "audio")),
+        creation_time,
+    })
+}
+
+/// Last lines of a program's error output, for an error message.
+fn tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let from = lines.len().saturating_sub(3);
+    let text = lines[from..].join("; ");
+    if text.is_empty() {
+        "no error message".to_string()
+    } else {
+        text
+    }
+}
+
+fn run(program: &Path, tool: &'static str, var: &'static str, args: &[&OsStr]) -> Result<String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                MediaError::ToolMissing(tool, var)
+            } else {
+                MediaError::Io(err)
+            }
+        })?;
+    if !output.status.success() {
+        let message = tail(&String::from_utf8_lossy(&output.stderr));
+        return Err(MediaError::Failed { tool, message });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Reads what a video file contains.
+pub fn probe(tools: &Tools, path: &Path) -> Result<VideoInfo> {
+    let args: [&OsStr; 7] = [
+        "-v".as_ref(),
+        "error".as_ref(),
+        "-print_format".as_ref(),
+        "json".as_ref(),
+        "-show_format".as_ref(),
+        "-show_streams".as_ref(),
+        path.as_os_str(),
+    ];
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    match run(&tools.ffprobe, "ffprobe", "ZF_FFPROBE", &args) {
+        Ok(json) => parse_probe(&json, &name),
+        // ffprobe's own complaint about a file it cannot read as media.
+        Err(MediaError::Failed { message, .. })
+            if message.contains("Invalid data") || message.contains("moov atom not found") =>
+        {
+            Err(MediaError::NotVideo(name.into_owned()))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The option that tells this ffmpeg to keep every frame at its own time, neither dropping
+/// nor repeating any. It was renamed in ffmpeg 5.1, and the old name is going away.
+fn keep_frame_times(ffmpeg: &Path) -> [&'static str; 2] {
+    let version = Command::new(ffmpeg)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if version_at_least(&version, 5, 1) {
+        ["-fps_mode", "vfr"]
+    } else {
+        ["-vsync", "vfr"]
+    }
+}
+
+/// Reads "ffmpeg version 6.1.1-3ubuntu5 ..." or "ffmpeg version n7.0 ...". Builds that do not
+/// state a number (development snapshots) are taken to be new.
+fn version_at_least(banner: &str, major: u32, minor: u32) -> bool {
+    let Some(text) = banner.split_whitespace().nth(2) else {
+        return true;
+    };
+    let mut numbers = text
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.parse::<u32>().ok());
+    match (numbers.next().flatten(), numbers.next().flatten()) {
+        (Some(have), minor_have) if have < 100 => (have, minor_have.unwrap_or(0)) >= (major, minor),
+        _ => true,
+    }
+}
+
+/// Longest side of the playback copy's picture is scaled down to fit this height.
+pub const PROXY_MAX_HEIGHT: u32 = 720;
+
+/// Makes the playback copy of `source` at `dest` (an `.mp4`).
+///
+/// `progress` is called with the fraction done, 0 to 1, as encoding goes on; it needs
+/// `duration_s`, the source's length, to know. The file appears at `dest` only when it is
+/// complete: a cancelled or failed run leaves nothing there.
+pub fn make_proxy(
+    tools: &Tools,
+    source: &Path,
+    dest: &Path,
+    duration_s: f64,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<()> {
+    let part = dest.with_extension("part");
+    // Even dimensions (H.264 needs them), never enlarged.
+    let scale = format!("scale=-2:'min({PROXY_MAX_HEIGHT},trunc(ih/2)*2)'");
+    let mut child = Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i"])
+        .arg(source)
+        .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale])
+        // Cameras that record a few frames per second or at an uneven rate keep their frames
+        // as they are; the default would pad them out to a steady rate.
+        .args(keep_frame_times(&tools.ffmpeg))
+        .args([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+        ])
+        // A keyframe at least every second, whatever the frame rate, and no B-frames: both
+        // are what makes seeking exact.
+        .args(["-bf", "0", "-force_key_frames", "expr:gte(t,n_forced*1)"])
+        .args(["-c:a", "aac", "-b:a", "96k", "-ac", "2"])
+        .args([
+            "-movflags",
+            "+faststart",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-f",
+            "mp4",
+        ])
+        .arg(&part)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                MediaError::ToolMissing("ffmpeg", "ZF_FFMPEG")
+            } else {
+                MediaError::Io(err)
+            }
+        })?;
+    // Error output is read on the side so that a chatty ffmpeg cannot stall on a full pipe.
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut cancelled = false;
+    for line in stdout.lines() {
+        let Ok(line) = line else { break };
+        if cancel.is_cancelled() {
+            cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+        // `out_time_us` in current ffmpeg; older ones call the same number `out_time_ms`.
+        let done_us = line
+            .strip_prefix("out_time_us=")
+            .or_else(|| line.strip_prefix("out_time_ms="))
+            .and_then(|v| v.trim().parse::<f64>().ok());
+        if let Some(us) = done_us
+            && duration_s > 0.0
+        {
+            progress((us / 1e6 / duration_s).clamp(0.0, 0.99));
+        }
+    }
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    if cancelled || cancel.is_cancelled() {
+        let _ = std::fs::remove_file(&part);
+        return Err(MediaError::Cancelled);
+    }
+    if !status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err(MediaError::Failed {
+            tool: "ffmpeg",
+            message: tail(&errors),
+        });
+    }
+    std::fs::rename(&part, dest)?;
+    progress(1.0);
+    Ok(())
+}
+
+/// Saves the frame at `at_s` seconds of `source` as a JPEG at `dest`, at most 480 pixels wide.
+pub fn make_thumbnail(tools: &Tools, source: &Path, dest: &Path, at_s: f64) -> Result<()> {
+    let at = format!("{:.3}", at_s.max(0.0));
+    let args: [&OsStr; 16] = [
+        "-hide_banner".as_ref(),
+        "-nostdin".as_ref(),
+        "-y".as_ref(),
+        "-loglevel".as_ref(),
+        "error".as_ref(),
+        "-ss".as_ref(),
+        at.as_ref(),
+        "-i".as_ref(),
+        source.as_os_str(),
+        "-frames:v".as_ref(),
+        "1".as_ref(),
+        "-vf".as_ref(),
+        "scale='min(480,iw)':-2".as_ref(),
+        "-f".as_ref(),
+        "mjpeg".as_ref(),
+        dest.as_os_str(),
+    ];
+    run(&tools.ffmpeg, "ffmpeg", "ZF_FFMPEG", &args)?;
+    if std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) == 0 {
+        let _ = std::fs::remove_file(dest);
+        return Err(MediaError::Failed {
+            tool: "ffmpeg",
+            message: "no frame at that time".into(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_frame_rates() {
+        assert_eq!(rate("25"), Some(25.0));
+        assert!((rate("30000/1001").unwrap() - 29.97).abs() < 0.001);
+        assert_eq!(rate("0/0"), None);
+        assert_eq!(rate("x"), None);
+    }
+
+    /// A fragmented camera file: the stream's stated length covers one fragment, the
+    /// container's is right, and the stated frame rates are both wrong.
+    #[test]
+    fn trusts_the_container_over_a_fragmented_stream() {
+        let json = r#"{"streams":[{"codec_type":"video","codec_name":"h264","width":1024,"height":768,
+            "avg_frame_rate":"16400/14099","r_frame_rate":"47/12","duration":"35.2475","nb_frames":"628",
+            "disposition":{"attached_pic":0},"tags":{"creation_time":"2026-11-29T12:59:27.000000Z"}}],
+            "format":{"duration":"314.000000","tags":{}}}"#;
+        let info = parse_probe(json, "cam.mp4").unwrap();
+        assert_eq!(info.duration_s, 314.0);
+        assert_eq!(
+            (info.width, info.height, info.codec.as_str()),
+            (1024, 768, "h264")
+        );
+        assert!((info.fps - 2.0).abs() < 1e-9);
+        assert!(!info.has_audio);
+        assert_eq!(
+            info.creation_time.as_deref(),
+            Some("2026-11-29T12:59:27.000000Z")
+        );
+    }
+
+    #[test]
+    fn audio_only_and_cover_art_are_not_video() {
+        let audio =
+            r#"{"streams":[{"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"10"}}"#;
+        assert_eq!(
+            parse_probe(audio, "a.m4a").unwrap_err().code(),
+            "media.not_video"
+        );
+        let cover = r#"{"streams":[{"codec_type":"audio"},{"codec_type":"video","codec_name":"mjpeg",
+            "disposition":{"attached_pic":1}}],"format":{"duration":"10"}}"#;
+        assert_eq!(
+            parse_probe(cover, "a.mp3").unwrap_err().code(),
+            "media.not_video"
+        );
+        assert_eq!(
+            parse_probe("not json", "x").unwrap_err().code(),
+            "media.failed"
+        );
+    }
+
+    #[test]
+    fn reads_ffmpeg_versions() {
+        let old =
+            "ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright (c) 2000-2021 the FFmpeg developers";
+        assert!(!version_at_least(old, 5, 1));
+        assert!(!version_at_least("ffmpeg version 5.0.1 Copyright", 5, 1));
+        assert!(version_at_least("ffmpeg version 5.1 Copyright", 5, 1));
+        assert!(version_at_least(
+            "ffmpeg version 6.1.1-3ubuntu5 Copyright",
+            5,
+            1
+        ));
+        assert!(version_at_least("ffmpeg version n7.0.2 Copyright", 5, 1));
+        assert!(version_at_least(
+            "ffmpeg version N-112345-gabcdef Copyright",
+            5,
+            1
+        ));
+        assert!(version_at_least(
+            "ffmpeg version 2024-05-01-git-abc Copyright",
+            5,
+            1
+        ));
+        assert!(version_at_least("", 5, 1));
+    }
+
+    #[test]
+    fn error_messages_keep_the_last_lines() {
+        assert_eq!(tail("a\n\nb\nc\nd\n"), "b; c; d");
+        assert_eq!(tail(""), "no error message");
+    }
+}

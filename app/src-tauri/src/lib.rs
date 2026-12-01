@@ -16,7 +16,7 @@ use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
     FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions, Library,
-    LibraryInfo, Overview, TagRow, VehicleRow,
+    LibraryInfo, MediaTools, Overview, TagRow, VehicleRow, VideoRow, prepare_video,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -190,8 +190,7 @@ fn tags_list(state: State<AppState>) -> Api<Vec<TagRow>> {
 }
 
 fn detail(lib: &Library, flight_id: &str) -> Api<FlightDetail> {
-    lib.catalog()
-        .flight_detail(flight_id)?
+    lib.flight(flight_id)?
         .ok_or_else(|| ApiError::new("flight.missing", "This flight is no longer in the library."))
 }
 
@@ -395,6 +394,122 @@ fn import_paths(
     Ok(job_id)
 }
 
+#[derive(Clone, Serialize)]
+struct VideoProgress {
+    job_id: u64,
+    flight_id: String,
+    done: usize,
+    total: usize,
+    /// File being worked on, and how far its playback copy has got (0 to 1).
+    current: Option<String>,
+    fraction: f64,
+}
+
+#[derive(Clone, Serialize)]
+struct VideoDone {
+    job_id: u64,
+    flight_id: String,
+    attached: Vec<VideoRow>,
+    failed: Vec<JobFailure>,
+    cancelled: bool,
+}
+
+/// Starts attaching video files to a flight in the background and returns the job's id.
+/// Progress arrives as `video://progress`, the result as `video://done`. The library is held
+/// only at the start and end of each file, not while its playback copy is encoded.
+#[tauri::command]
+fn video_attach(
+    app: AppHandle,
+    state: State<AppState>,
+    flight_id: String,
+    paths: Vec<String>,
+    link: Option<bool>,
+) -> Api<u64> {
+    let tools = MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?;
+    state.with_library(|_| Ok(()))?;
+    let link = link.unwrap_or(false);
+    let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancelToken::new();
+    state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_id, cancel.clone());
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let total = paths.len();
+        let mut done = VideoDone {
+            job_id,
+            flight_id: flight_id.clone(),
+            attached: Vec::new(),
+            failed: Vec::new(),
+            cancelled: false,
+        };
+        for (i, path) in paths.iter().enumerate() {
+            if cancel.is_cancelled() {
+                done.cancelled = true;
+                break;
+            }
+            let report = |fraction: f64| {
+                let progress = VideoProgress {
+                    job_id,
+                    flight_id: flight_id.clone(),
+                    done: i,
+                    total,
+                    current: Some(path.clone()),
+                    fraction,
+                };
+                let _ = app.emit("video://progress", progress);
+            };
+            report(0.0);
+            let mut last = 0.0;
+            // Not every step of the encoder needs to reach the window.
+            let mut progress = |fraction: f64| {
+                if fraction - last >= 0.01 || fraction >= 1.0 {
+                    last = fraction;
+                    report(fraction);
+                }
+            };
+            let result = state
+                .with_library(|lib| Ok(lib.plan_video(&flight_id, Path::new(path), link)?))
+                .and_then(|plan| Ok(prepare_video(plan, &tools, &mut progress, &cancel)?))
+                .and_then(|prepared| state.with_library(|lib| Ok(lib.commit_video(prepared)?)));
+            match result {
+                Ok(video) => done.attached.push(video),
+                Err(err) if err.code == "job.cancelled" => {
+                    done.cancelled = true;
+                    break;
+                }
+                Err(err) => done.failed.push(JobFailure {
+                    path: path.clone(),
+                    code: err.code,
+                    message: err.message,
+                }),
+            }
+        }
+        state
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&job_id);
+        let _ = app.emit("video://done", done);
+    });
+    Ok(job_id)
+}
+
+/// Places a video on its flight's timeline: `offset_us` is the log time at which it starts.
+#[tauri::command(async)]
+fn video_set_offset(state: State<AppState>, file_id: String, offset_us: i64) -> Api<VideoRow> {
+    state.with_library(|lib| Ok(lib.set_video_offset(&file_id, offset_us)?))
+}
+
+/// Detaches a video from its flight. An original outside the library stays.
+#[tauri::command(async)]
+fn video_remove(state: State<AppState>, file_id: String) -> Api<()> {
+    state.with_library(|lib| Ok(lib.remove_video(&file_id).map(|_| ())?))
+}
+
 #[tauri::command]
 fn job_cancel(state: State<AppState>, job_id: u64) {
     if let Some(cancel) = state
@@ -425,6 +540,9 @@ pub fn run() {
             flight_delete,
             flight_overview,
             import_paths,
+            video_attach,
+            video_set_offset,
+            video_remove,
             job_cancel,
         ])
         .run(tauri::generate_context!())

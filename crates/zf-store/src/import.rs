@@ -88,11 +88,17 @@ impl Library {
                 rating: d.row.rating,
                 tags: Some(d.row.tags),
             });
+            let videos = self.set_videos_aside(flight_id)?;
             self.remove_flight(flight_id)?;
             let mut options = options.clone();
             options.replace = false;
             options.date_unix_us = options.date_unix_us.or(kept.map(|(us, _)| us));
-            let outcome = self.import_log(path, &options, cancel)?;
+            let outcome = self.import_log(path, &options, cancel);
+            // The videos go back whether or not the import worked, if the flight exists.
+            if let Some(videos) = videos {
+                self.put_videos_back(flight_id, videos)?;
+            }
+            let outcome = outcome?;
             if let Some(edits) = edits {
                 self.catalog.update_flight(&outcome.flight_id, &edits)?;
             }
@@ -159,6 +165,92 @@ impl Library {
             skipped_bytes,
             seconds: started.elapsed().as_secs_f64(),
         })
+    }
+
+    /// Before a flight is replaced: moves its videos (playback copies, thumbnails, the library's
+    /// copies of the originals) out of its folder and remembers their catalog rows. Returns
+    /// where they were put, or `None` when the flight has no videos.
+    fn set_videos_aside(&self, flight_id: &str) -> Result<Option<PathBuf>> {
+        let conn = self.catalog.connection();
+        let (count, dir): (i64, String) = conn.query_row(
+            "SELECT (SELECT count(*) FROM videos WHERE flight_id = f.flight_id), f.dir
+             FROM flights f WHERE f.flight_id = ?",
+            duckdb::params![flight_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if count == 0 {
+            return Ok(None);
+        }
+        conn.execute_batch(
+            "CREATE OR REPLACE TEMP TABLE kept_videos AS SELECT * FROM videos LIMIT 0;
+             CREATE OR REPLACE TEMP TABLE kept_files AS SELECT * FROM files LIMIT 0;",
+        )?;
+        conn.execute(
+            "INSERT INTO kept_videos SELECT * FROM videos WHERE flight_id = ?",
+            duckdb::params![flight_id],
+        )?;
+        conn.execute(
+            "INSERT INTO kept_files SELECT * FROM files WHERE flight_id = ? AND role = 'video'",
+            duckdb::params![flight_id],
+        )?;
+        let flight_dir = self.root.join(dir);
+        let aside = self.root.join(format!("kept-videos-{flight_id}"));
+        if aside.exists() {
+            std::fs::remove_dir_all(&aside)?;
+        }
+        for rel in self.kept_video_paths()? {
+            let from = flight_dir.join(&rel);
+            if from.exists() {
+                let to = aside.join(&rel);
+                std::fs::create_dir_all(to.parent().expect("a file inside the folder"))?;
+                std::fs::rename(from, to)?;
+            }
+        }
+        Ok(Some(aside))
+    }
+
+    /// Paths, relative to the flight folder, of every file the kept videos consist of.
+    fn kept_video_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self.catalog.connection().prepare(
+            "SELECT proxy_path FROM kept_videos
+             UNION ALL SELECT thumb_path FROM kept_videos WHERE thumb_path IS NOT NULL
+             UNION ALL SELECT rel_path FROM kept_files WHERE rel_path IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// After a flight was replaced: moves its videos back and records them again. When the
+    /// flight is gone (its import failed), the files stay in the folder they were set aside in.
+    fn put_videos_back(&self, flight_id: &str, aside: PathBuf) -> Result<()> {
+        let conn = self.catalog.connection();
+        let dir: Option<String> = {
+            let mut stmt = conn.prepare("SELECT dir FROM flights WHERE flight_id = ?")?;
+            let mut rows = stmt.query(duckdb::params![flight_id])?;
+            match rows.next()? {
+                Some(row) => Some(row.get(0)?),
+                None => None,
+            }
+        };
+        let Some(dir) = dir else {
+            return Ok(());
+        };
+        let flight_dir = self.root.join(dir);
+        for rel in self.kept_video_paths()? {
+            let from = aside.join(&rel);
+            if from.exists() {
+                let to = flight_dir.join(&rel);
+                std::fs::create_dir_all(to.parent().expect("a file inside the folder"))?;
+                std::fs::rename(from, to)?;
+            }
+        }
+        conn.execute_batch(
+            "INSERT INTO files SELECT * FROM kept_files;
+             INSERT INTO videos SELECT * FROM kept_videos;
+             DROP TABLE kept_files; DROP TABLE kept_videos;",
+        )?;
+        let _ = std::fs::remove_dir_all(aside);
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

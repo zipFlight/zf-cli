@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// One flight played back: video (when there is one), plots and events on a shared clock.
+//
+// The clock is flight time in seconds since the start of the log. While the video is playing
+// and covers the current time, the video is the clock, so picture and plots cannot drift apart.
+// Outside the video, or without one, a timer moves the clock.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  api, errorText, fileUrl, onEvent, pickVideos,
+  type EventRow, type FlightDetail, type Overview, type VideoDone, type VideoProgress, type VideoRow,
+} from "./api";
+import { clock, lengthIn, speedIn, startText } from "./format";
+import { OverviewPlot } from "./widgets";
+
+const SIGNALS = ["alt_rel", "batt_v", "throttle", "speed", "roll", "pitch"];
+const RATES = [0.5, 1, 2, 4, 8];
+const EVENT_ICON: Record<EventRow["kind"], string> = {
+  mode: "◆", arm: "▶", disarm: "■", failsafe: "▲", error: "●", crash: "✖", message: "·", marker: "⚑",
+};
+
+/** Seconds with tenths, for placing a video: 1:23.4 */
+function preciseClock(seconds: number): string {
+  const sign = seconds < 0 ? "−" : "";
+  const s = Math.abs(seconds);
+  return `${sign}${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+}
+
+export default function Replay(props: { flightId: string; copyVideos: boolean; onBack: () => void; onChanged: () => void }) {
+  const { flightId } = props;
+  const [flight, setFlight] = useState<FlightDetail | null>(null);
+  const [events, setEvents] = useState<EventRow[]>([]);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [t, setT] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [hover, setHover] = useState<number | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [progress, setProgress] = useState<VideoProgress | null>(null);
+  const [allEvents, setAllEvents] = useState(false);
+  const videoEl = useRef<HTMLVideoElement>(null);
+
+  const load = useCallback(() => {
+    return Promise.all([api.flight(flightId), api.events(flightId), api.overview(flightId, SIGNALS, 1200)])
+      .then(([f, e, o]) => {
+        setFlight(f);
+        setEvents(e);
+        setOverview(o);
+      })
+      .catch((err) => setFailure(errorText(err)));
+  }, [flightId]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // One video is shown at a time: the first. More than one per flight is stored but not yet
+  // switchable here.
+  const video: VideoRow | null = flight?.videos[0] ?? null;
+  const duration = flight?.duration_s ?? 0;
+  /** Flight time at which the video starts and ends. */
+  const videoStart = video && flight ? (video.offset_us - flight.first_t_us) / 1e6 : 0;
+  const videoEnd = video ? videoStart + video.duration_s : 0;
+  const covers = useCallback(
+    (time: number) => video !== null && !videoFailed && time >= videoStart && time < videoEnd,
+    [video, videoFailed, videoStart, videoEnd],
+  );
+
+  useEffect(() => {
+    setVideoFailed(false);
+    setVideoUrl(null);
+    if (video) fileUrl(video.proxy_path).then(setVideoUrl);
+  }, [video?.file_id, video?.proxy_path]);
+
+  // The latest values, for the animation loop, which must not restart on every tick.
+  const live = useRef({ t, rate, duration, videoStart, covers });
+  live.current = { t, rate, duration, videoStart, covers };
+
+  useEffect(() => {
+    if (!playing) {
+      videoEl.current?.pause();
+      return;
+    }
+    let frame = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const { t, rate, duration, videoStart, covers } = live.current;
+      const el = videoEl.current;
+      const dt = ((now - last) / 1000) * rate;
+      last = now;
+      let next: number;
+      if (el && covers(t) && el.readyState >= 2) {
+        el.playbackRate = rate;
+        if (el.paused) {
+          el.currentTime = Math.max(0, t - videoStart);
+          el.play().catch(() => {});
+          next = t;
+        } else {
+          next = videoStart + el.currentTime; // the video is the clock
+        }
+      } else {
+        if (el && !el.paused) el.pause();
+        next = t + dt;
+      }
+      if (next >= duration) {
+        setT(duration);
+        setPlaying(false);
+        return;
+      }
+      setT(next);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing]);
+
+  const seek = useCallback((time: number) => {
+    const { duration, videoStart, covers } = live.current;
+    const to = Math.max(0, Math.min(duration, time));
+    setT(to);
+    const el = videoEl.current;
+    if (el && covers(to)) el.currentTime = to - videoStart;
+    else el?.pause();
+  }, []);
+
+  // While paused, the picture follows the clock (scrubbing, nudging the placement).
+  useEffect(() => {
+    const el = videoEl.current;
+    if (!playing && el && covers(t) && Math.abs(el.currentTime - (t - videoStart)) > 0.02) {
+      el.currentTime = t - videoStart;
+    }
+  }, [t, playing, covers, videoStart]);
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target.tagName)) return;
+      if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p); }
+      if (e.key === "ArrowLeft") seek(live.current.t - (e.shiftKey ? 10 : 1));
+      if (e.key === "ArrowRight") seek(live.current.t + (e.shiftKey ? 10 : 1));
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [seek]);
+
+  // Attaching a video runs in the background.
+  useEffect(() => {
+    const subscriptions = [
+      onEvent<VideoProgress>("video://progress", (p) => p.flight_id === flightId && setProgress(p)),
+      onEvent<VideoDone>("video://done", (done) => {
+        if (done.flight_id !== flightId) return;
+        setProgress(null);
+        if (done.failed.length > 0) setFailure(done.failed.map((f) => f.message).join(" · "));
+        load();
+        props.onChanged();
+      }),
+    ];
+    return () => subscriptions.forEach((s) => s.then((off) => off()));
+  }, [flightId, load, props.onChanged]);
+
+  const attach = () =>
+    pickVideos().then((paths) => {
+      if (paths.length === 0) return;
+      setFailure(null);
+      setProgress({ job_id: 0, flight_id: flightId, done: 0, total: paths.length, current: paths[0], fraction: 0 });
+      api.attachVideos(flightId, paths, !props.copyVideos).catch((err) => {
+        setProgress(null);
+        setFailure(errorText(err));
+      });
+    });
+
+  // Moving the video along the flight. Saved a moment after the last change.
+  const [placing, setPlacing] = useState<number | null>(null);
+  const start = placing ?? videoStart;
+  const saveTimer = useRef(0);
+  const place = (newStart: number) => {
+    if (!video || !flight) return;
+    setPlacing(newStart);
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      api.setVideoOffset(video.file_id, flight.first_t_us + newStart * 1e6)
+        .then(() => load())
+        .then(() => setPlacing(null))
+        .catch((err) => setFailure(errorText(err)));
+    }, 500);
+  };
+  const removeVideo = () => {
+    if (!video) return;
+    setPlaying(false);
+    api.removeVideo(video.file_id).then(() => { load(); props.onChanged(); }).catch((err) => setFailure(errorText(err)));
+  };
+
+  const plots = useMemo(() => {
+    if (!overview) return [];
+    const [perMetre, lengthUnit] = lengthIn(1);
+    const [perMs, speedUnit] = speedIn(1);
+    const all = [
+      { signal: "alt_rel", title: "Height", unit: lengthUnit, digits: lengthUnit === "ft" ? 0 : 1, factor: perMetre },
+      { signal: "batt_v", title: "Battery", unit: "V", digits: 2, factor: 1 },
+      { signal: "throttle", title: "Throttle", unit: "", digits: 2, factor: 1 },
+      { signal: "speed", title: "Ground speed", unit: speedUnit, digits: 1, factor: perMs },
+      { signal: "roll", title: "Roll", unit: "°", digits: 1, factor: 1 },
+      { signal: "pitch", title: "Pitch", unit: "°", digits: 1, factor: 1 },
+    ];
+    return all
+      .filter((p) => overview.signals[p.signal]?.some((v) => v != null))
+      .map((p) => ({ ...p, values: overview.signals[p.signal].map((v) => (v == null ? null : v * p.factor)) }));
+  }, [overview]);
+
+  if (!flight) {
+    return (
+      <div className="page">
+        <button onClick={props.onBack}>← Library</button>
+        <p className={failure ? "error" : "muted"}>{failure ?? "Loading…"}</p>
+      </div>
+    );
+  }
+
+  const shownEvents = allEvents ? events : events.filter((e) => e.kind !== "message" || e.severity >= 2);
+  const current = [...shownEvents].reverse().find((e) => e.t_s <= t + 0.05);
+  const mode = [...events].reverse().find((e) => e.kind === "mode" && e.t_s <= t)?.text;
+  const percent = (time: number) => `${(Math.max(0, Math.min(duration, time)) / Math.max(duration, 1e-9)) * 100}%`;
+  const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    seek(((e.clientX - box.left) / box.width) * duration);
+  };
+  const begin = startText(flight);
+
+  return (
+    <div className="replay">
+      <div className="replay-head">
+        <button onClick={props.onBack}>← Library</button>
+        <strong>{flight.title ?? "Untitled"}</strong>
+        <span className="muted">{begin.text}{begin.estimated ? " (estimated)" : ""}{flight.vehicle ? ` · ${flight.vehicle}` : ""}</span>
+        <span className="spacer" />
+        {mode && <span className="mode-now" title="Flight mode at this moment">{mode}</span>}
+      </div>
+      {failure && <p className="error banner">{failure}</p>}
+
+      <div className="replay-body">
+        <div className="replay-left">
+          <div className="stage">
+            {video && videoUrl && !videoFailed ? (
+              <>
+                <video ref={videoEl} src={videoUrl} muted={!video.has_audio} playsInline preload="auto"
+                  style={{ visibility: covers(t) ? "visible" : "hidden" }}
+                  onError={() => setVideoFailed(true)} />
+                {!covers(t) && (
+                  <div className="stage-note">
+                    {t < start ? `The video starts at ${clock(start)}` : "The video has ended"}
+                  </div>
+                )}
+              </>
+            ) : progress ? (
+              <div className="stage-note">
+                <div>Making the playback copy{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</div>
+                <progress value={progress.fraction} max={1} />
+                <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
+              </div>
+            ) : (
+              <div className="stage-note">
+                {videoFailed ? <div className="error">The video could not be played.</div> : <div>No video for this flight yet.</div>}
+                <button className="primary" onClick={attach}>Attach a video…</button>
+                <div className="muted small">A copy that plays smoothly is made; this needs ffmpeg on this computer.</div>
+              </div>
+            )}
+          </div>
+
+          <div className="transport">
+            <button className="primary play" onClick={() => { if (t >= duration) seek(0); setPlaying(!playing); }}
+              aria-label={playing ? "Pause" : "Play"}>
+              {playing ? "❚❚" : "▶"}
+            </button>
+            <span className="time">{clock(t)} / {clock(duration)}</span>
+            <select value={rate} onChange={(e) => setRate(Number(e.target.value))} aria-label="Playback speed">
+              {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
+            </select>
+            <span className="muted small">Space plays · ← → step 1 s · Shift 10 s</span>
+          </div>
+
+          <div className="scrubber" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); scrub(e); }}
+            onPointerMove={(e) => e.buttons === 1 && scrub(e)} role="slider" tabIndex={0}
+            aria-label="Position in the flight" aria-valuemin={0} aria-valuemax={Math.round(duration)}
+            aria-valuenow={Math.round(t)} aria-valuetext={clock(t)}>
+            {video && (
+              <div className="scrub-video" title={`Video: ${clock(start)} to ${clock(start + video.duration_s)}`}
+                style={{ left: percent(start), width: `calc(${percent(start + video.duration_s)} - ${percent(start)})` }} />
+            )}
+            {events.filter((e) => e.severity >= 2 && e.kind !== "message").map((e) => (
+              <div key={e.event_id} className="scrub-event" style={{ left: percent(e.t_s) }} title={`${clock(e.t_s)}  ${e.text ?? e.kind}`} />
+            ))}
+            <div className="scrub-done" style={{ width: percent(t) }} />
+            <div className="scrub-head" style={{ left: percent(t) }} />
+          </div>
+
+          {video && (
+            <div className="placement">
+              <span>
+                Video starts at <strong>{preciseClock(start)}</strong> of the flight
+                <span className="muted"> · {video.sync_method === "metadata" ? "from the camera's clock" : video.sync_method === "manual" ? "set by hand" : "not placed yet"}</span>
+              </span>
+              <span className="nudges" role="group" aria-label="Move the video along the flight">
+                {[-10, -1, -0.1, 0.1, 1, 10].map((d) => (
+                  <button key={d} onClick={() => place(start + d)} title={`Start the video ${Math.abs(d)} s ${d < 0 ? "earlier" : "later"}`}>
+                    {d > 0 ? "+" : "−"}{Math.abs(d)}
+                  </button>
+                ))}
+              </span>
+              <button onClick={() => place(t - (videoEl.current?.currentTime ?? 0))}
+                title="Keep the picture shown now and say it belongs to the flight time shown now">
+                Picture is now
+              </button>
+              <span className="spacer" />
+              <span className="muted small">{video.name} · {video.width}×{video.height} · {video.fps.toFixed(1)} fps</span>
+              <button className="link" onClick={removeVideo}>Detach</button>
+            </div>
+          )}
+
+          <ul className="events replay-events">
+            {shownEvents.map((e) => (
+              <li key={e.event_id} className={`sev${e.severity} ${e.kind} ${e === current ? "current" : ""}`}>
+                <button className="when link" onClick={() => seek(e.t_s)} title="Go to this moment">{clock(e.t_s)}</button>
+                <span className="icon" aria-hidden>{EVENT_ICON[e.kind]}</span>
+                <span>{e.text ?? e.kind}</span>
+              </li>
+            ))}
+          </ul>
+          <button className="link" onClick={() => setAllEvents(!allEvents)}>
+            {allEvents ? "Hide log messages" : "Show log messages too"}
+          </button>
+        </div>
+
+        <div className="replay-right">
+          {plots.map((p) => (
+            <OverviewPlot key={p.signal} title={p.title} unit={p.unit} digits={p.digits} t={overview!.t_s} values={p.values}
+              events={events} cursor={hover} onCursor={setHover} now={t} onPick={seek} />
+          ))}
+          {plots.length === 0 && <p className="muted">This log has none of the signals plotted here.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -5,7 +5,7 @@
 //! inside a transaction, which gets in the way of replacing a flight's rows in one go.
 
 /// Version written by this build.
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
 
 /// Every schema step, oldest first. A new library runs them all; an older one runs what it lacks.
 pub const MIGRATIONS: &[(i32, &str)] = &[
@@ -14,7 +14,19 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
     (3, SCHEMA_V3),
     (4, SCHEMA_V4),
     (5, SCHEMA_V5),
+    (6, SCHEMA_V6),
 ];
+
+/// Version 6: what the user decides about vehicles is kept. A vehicle merged into another
+/// leaves an alias, so later logs from its flight controller follow it; a flight moved to a
+/// vehicle by hand is marked, so importing it again does not move it back.
+pub const SCHEMA_V6: &str = r#"
+CREATE TABLE vehicle_aliases (
+  alias_id     VARCHAR PRIMARY KEY,   -- id of a vehicle that was merged away
+  vehicle_id   VARCHAR NOT NULL       -- the vehicle it is part of now
+);
+ALTER TABLE flights ADD COLUMN vehicle_by_user BOOLEAN;
+"#;
 
 /// Version 5: the videos of a flight have an order. A video that is not placed by a clock or
 /// by hand follows the one before it. Positions are given when the library is opened.

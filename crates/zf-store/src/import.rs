@@ -18,7 +18,7 @@ use parquet::file::properties::WriterProperties;
 use zf_ingest::{CancelToken, MessageSink};
 use zf_model::{Event, FieldType, LogKind, MsgSchema, TimeUs, Value};
 
-use crate::catalog::{NewFlight, sql_ident, sql_string};
+use crate::catalog::{NewFlight, param_text, sql_ident, sql_string};
 use crate::dates::{StartSource, date_from_path, year_of_unix};
 use crate::error::{Result, StoreError};
 use crate::parquet_sink::{ParquetSink, SeriesInfo, TIME_COLUMN};
@@ -87,7 +87,11 @@ impl Library {
                 location: d.row.location,
                 rating: d.row.rating,
                 tags: Some(d.row.tags),
+                // Only a vehicle the user chose; otherwise the log decides again.
+                vehicle_id: None,
             });
+            let vehicle = self.catalog.flight_vehicle_by_user(flight_id)?;
+            let vehicles_before = self.catalog.vehicle_ids()?;
             let videos = self.set_videos_aside(flight_id)?;
             self.remove_flight(flight_id)?;
             let mut options = options.clone();
@@ -99,8 +103,11 @@ impl Library {
                 self.put_videos_back(flight_id, videos)?;
             }
             let outcome = outcome?;
-            if let Some(edits) = edits {
+            if let Some(mut edits) = edits {
+                edits.vehicle_id = vehicle;
                 self.catalog.update_flight(&outcome.flight_id, &edits)?;
+                // The log may have brought back a vehicle the user had emptied and removed.
+                self.catalog.drop_new_empty_vehicles(&vehicles_before)?;
             }
             return Ok(outcome);
         }
@@ -468,7 +475,7 @@ impl MessageSink for Tee<'_> {
 fn write_params(path: &Path, stats: &FlightStats) -> Result<()> {
     let mut text = String::new();
     for (name, value) in &stats.params {
-        text.push_str(&format!("{name},{value}\n"));
+        text.push_str(&format!("{name},{}\n", param_text(*value)));
     }
     std::fs::write(path, text)?;
     Ok(())

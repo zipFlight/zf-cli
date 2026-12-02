@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Permissions of the main window. The only network access is the optional street map (see the content security policy in tauri.conf.json).",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
 }

@@ -95,6 +95,19 @@ guesses, not commitments. Total: about 14 weeks.
 | Search on attach, with a setting (on by default); places only on a confident result | Done (2026-12-02) |
 | Trying the search on real flight pairs; finding the clock rate automatically (first and last part of a long video searched separately) | Open. The only real pair so far (flight 83 with a 35 s clip at about 1 frame a second) is too little to place: 6% sure, correctly not placed. Real aerial video expected the week of 2026-12-07 |
 
+## M5 status (2026-12-02)
+
+| Item | Status |
+|---|---|
+| Vehicle matching at import by the flight controller's id | Done since M1 |
+| Reassign: a flight can be moved to another vehicle (flight panel); kept when the flight is imported again (`flights.vehicle_by_user`) | Done |
+| Merge: one vehicle into another; an alias (`vehicle_aliases`, schema 6) sends later logs from the merged controller to the survivor | Done |
+| Vehicles page: name, kind, frame, notes, flights and flight time, new vehicle by hand, remove when empty | Done; checked in a browser on sample data |
+| Parts list: import of `vehicle_components.json` (ArduPilot Methodic Configurator), shown one card a part | Done; the layout of the cards is generic, not checked against many real files |
+| Config history per vehicle (configs its flights used, by date), parameters changed from the one before, diff of any two, all parameters of one | Done; on the five real logs it shows three configs with the two failsafe and the two compass changes between them |
+| Export of a config as `.param` (`NAME,value`, values at 32-bit width, without self-adjusting parameters) | Done. Not yet: the QGroundControl `.params` layout for PX4 |
+| Vehicle photos; a config's flights listed from the history; `zf` commands for vehicles | Open |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.

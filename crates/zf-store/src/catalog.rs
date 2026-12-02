@@ -336,6 +336,8 @@ impl Catalog {
                 None => "v_unknown".to_string(),
             },
         };
+        // A vehicle the user merged into another: its logs go there.
+        let vehicle_id = self.resolve_vehicle(&vehicle_id)?;
         let exists: i64 = self.conn.query_row(
             "SELECT count(*) FROM vehicles WHERE vehicle_id = ?",
             params![vehicle_id],
@@ -441,6 +443,18 @@ impl Catalog {
 /// Parameters the autopilot rewrites by itself (counters, ground pressure, gyro calibration,
 /// learned hover throttle). They change on every flight, so they are left out of a config;
 /// otherwise no two flights would ever share one. The per-flight `params.param` keeps them.
+/// A parameter value as text. Autopilots keep parameters as 32-bit numbers, and logs widen
+/// them; written at the width they have in the autopilot, 0.3 reads `0.3` and not
+/// `0.30000001192092896`.
+pub fn param_text(value: f64) -> String {
+    let narrow = value as f32;
+    if f64::from(narrow) == value {
+        narrow.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 pub fn is_learned_param(name: &str) -> bool {
     // PX4: flight counters.
     if name == "COM_FLIGHT_UUID" || name.starts_with("LND_FLIGHT_T_") {

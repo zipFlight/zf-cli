@@ -54,6 +54,7 @@ fn library(root: &Path) -> (Library, Vec<String>) {
         location: Some("Old quarry".into()),
         rating: Some(4),
         tags: None,
+        vehicle_id: None,
     };
     assert!(lib.catalog().update_flight(&ids[2], &patch).unwrap());
     (lib, ids)

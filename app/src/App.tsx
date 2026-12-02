@@ -2,11 +2,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText, inDesktopApp, pickFolder, setLibraryRoot, type AppInfo, type LibraryInfo } from "./api";
 import { UNIT_CHOICES, currentUnits, duration, setUnits, type Units } from "./format";
+import Vehicles from "./Vehicles";
 import Library from "./Library";
 import { applyTheme, storedTheme, type Theme } from "./theme";
 import VideoTest from "./VideoTest";
 
-type Screen = "library" | "settings" | "video";
+type Screen = "library" | "vehicles" | "settings" | "video";
 
 function useStored(key: string, initial: boolean): [boolean, (v: boolean) => void] {
   const [value, setValue] = useState(() => {
@@ -31,6 +32,8 @@ export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [library, setLibrary] = useState<LibraryInfo | null | undefined>(undefined);
   const [screen, setScreen] = useState<Screen>("library");
+  // Set when the library is opened from a vehicle, to show that vehicle's flights.
+  const [startVehicle, setStartVehicle] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
   const [path, setPath] = useState("");
@@ -117,7 +120,8 @@ export default function App() {
         )}
         <span className="spacer" />
         <nav>
-          <button className={screen === "library" ? "tab active" : "tab"} onClick={() => setScreen("library")}>Library</button>
+          <button className={screen === "library" ? "tab active" : "tab"} onClick={() => { setStartVehicle(null); setScreen("library"); }}>Library</button>
+          {library && <button className={screen === "vehicles" ? "tab active" : "tab"} onClick={() => setScreen("vehicles")}>Vehicles</button>}
           <button className={screen === "settings" ? "tab active" : "tab"} onClick={() => setScreen("settings")}>Settings</button>
         </nav>
       </header>
@@ -128,6 +132,8 @@ export default function App() {
         <p className="muted center">Starting…</p>
       ) : screen === "video" ? (
         <div className="page"><VideoTest /></div>
+      ) : screen === "vehicles" && library ? (
+        <Vehicles onChanged={refresh} onShowFlights={(id) => { setStartVehicle(id); setScreen("library"); }} />
       ) : screen === "settings" || library === null ? (
         <div className="page">
           {library === null ? (
@@ -208,7 +214,7 @@ export default function App() {
           )}
         </div>
       ) : (
-        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} proxyHeight={proxyHeight} findOnAttach={findOnAttach} onLibraryChanged={refresh} />
+        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} proxyHeight={proxyHeight} findOnAttach={findOnAttach} startVehicle={startVehicle} onLibraryChanged={refresh} />
       )}
     </div>
   );

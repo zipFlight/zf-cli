@@ -43,9 +43,11 @@ export default function Library(props: {
   streetMap: boolean;
   proxyHeight: number;
   findOnAttach: boolean;
+  /** Show only this vehicle's flights to begin with. */
+  startVehicle: string | null;
   onLibraryChanged: () => void;
 }) {
-  const [filter, setFilter] = useState<FlightFilter>({});
+  const [filter, setFilter] = useState<FlightFilter>(() => (props.startVehicle ? { vehicle_id: props.startVehicle } : {}));
   const [sort, setSort] = useState<FlightSort>({ by: "start", descending: true });
   const [flights, setFlights] = useState<FlightRow[] | null>(null);
   const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
@@ -382,7 +384,7 @@ export default function Library(props: {
           }} />
       )}
       {selected && (
-        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} knownTags={tags.map((t) => t.tag)} onReplay={() => setReplay(selected)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
+        <FlightPanel flightId={selected} width={clampWidth(panelWidth)} knownTags={tags.map((t) => t.tag)} vehicles={vehicles} onReplay={() => setReplay(selected)} onClose={() => setSelected(null)} onChanged={() => { load(); onLibraryChanged(); }} />
       )}
     </div>
   );

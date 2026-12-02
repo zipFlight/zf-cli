@@ -181,6 +181,8 @@ pub struct FlightPatch {
     pub rating: Option<i8>,
     /// The complete new set of tags; an empty list removes them all.
     pub tags: Option<Vec<String>>,
+    /// Moves the flight to another vehicle.
+    pub vehicle_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -539,6 +541,9 @@ impl Catalog {
         }
         if let Some(tags) = &patch.tags {
             self.set_flight_tags(flight_id, tags)?;
+        }
+        if let Some(vehicle_id) = &patch.vehicle_id {
+            self.set_flight_vehicle(flight_id, vehicle_id)?;
         }
         Ok(true)
     }

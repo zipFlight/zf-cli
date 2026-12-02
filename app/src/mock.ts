@@ -78,6 +78,46 @@ function layOut(list: VideoRow[]) {
   });
 }
 
+type MockVehicle = {
+  vehicle_id: string; name: string; kind: string | null; board: string | null; board_uid: string | null;
+  frame: string | null; notes: string | null; components: unknown;
+};
+let vehicleList: MockVehicle[] = [
+  { vehicle_id: "v4c2f8da305a0", name: "MatekH743", kind: "copter", board: "MatekH743", board_uid: "0034002A 3033510B 31333638", frame: "QUAD/X", notes: null, components: null },
+  { vehicle_id: "v7551f40f0700", name: "PX4_SITL", kind: "copter", board: "PX4_SITL", board_uid: null, frame: "Quadrotor", notes: null, components: null },
+];
+const flightsOf = (vehicleId: string) => flights.filter((f) => f.vehicle_id === vehicleId);
+function vehicleDetail(vehicleId: string) {
+  const v = vehicleList.find((x) => x.vehicle_id === vehicleId);
+  if (!v) throw { code: "vehicle.missing", message: "This vehicle is no longer in the library." };
+  const mine = flightsOf(vehicleId);
+  const dated = mine.map((f) => f.start_utc).filter(Boolean).sort() as string[];
+  return {
+    ...v, flights: mine.length, flight_s: mine.reduce((s, f) => s + f.duration_s, 0),
+    first_flight: dated[0] ?? null, last_flight: dated[dated.length - 1] ?? null, configs: mine.length >= 3 ? 3 : Math.min(1, mine.length),
+  };
+}
+const sampleDiff = [
+  { name: "ATC_RAT_PIT_P", before: 0.135, after: 0.118 },
+  { name: "ATC_RAT_RLL_P", before: 0.135, after: 0.112 },
+  { name: "BATT_CAPACITY", before: 5000, after: 6000 },
+  { name: "INS_HNTCH_ENABLE", before: null, after: 1 },
+  { name: "INS_HNTCH_FREQ", before: null, after: 180 },
+  { name: "MOT_SPIN_MIN", before: 0.15, after: 0.12 },
+  { name: "WPNAV_ACCEL_C", before: 0, after: null },
+];
+const sampleParts = {
+  "Format version": 1,
+  Components: {
+    "Flight Controller": { Product: { Manufacturer: "Matek", Model: "H743-Mini", URL: "", Version: "V3" }, Firmware: { Type: "ArduCopter", Version: "4.7.0" }, Notes: "" },
+    Frame: { Product: { Manufacturer: "", Model: "LR4", URL: "", Version: "" }, Specifications: { "TOW min Kg": 0.25, "TOW max Kg": 0.35 } },
+    Battery: { Product: { Manufacturer: "", Model: "2S 21700", URL: "", Version: "" }, Specifications: { Chemistry: "LiIon", "Capacity mAh": 6000, "Number of cells": 2 } },
+    ESC: { Product: { Manufacturer: "HAKRC", Model: "15A 4in1", URL: "", Version: "" }, "FC Connection": { Type: "Main Out", Protocol: "DShot300" } },
+    Propellers: { Product: { Manufacturer: "GEMFAN", Model: "4024", URL: "", Version: "" }, Specifications: { "Diameter inches": 4 } },
+    "GNSS Receiver": { Product: { Manufacturer: "", Model: "", URL: "", Version: "" }, Notes: "" },
+  },
+};
+
 const notes: Record<string, string> = {
   "53fb9a00e3813afd": "New battery pack, camera on board, no GPS. Same half hour as the flight before.",
 };
@@ -187,10 +227,59 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
     case "flights_list":
       return sorted(flights.filter((f) => matches(f, (args.filter ?? {}) as FlightFilter)), (args.sort ?? { by: "start", descending: true }) as FlightSort);
     case "vehicles_list":
+      return vehicleList.map((v) => ({ vehicle_id: v.vehicle_id, name: v.name, kind: v.kind, board: v.board, frame: v.frame, flights: flightsOf(v.vehicle_id).length }));
+    case "vehicle_get":
+      return vehicleDetail(String(args.vehicleId));
+    case "vehicle_update": {
+      const v = vehicleList.find((x) => x.vehicle_id === args.vehicleId)!;
+      const patch = args.patch as Record<string, string | undefined>;
+      if (patch.name !== undefined && !patch.name.trim()) throw { code: "store.invalid", message: "a vehicle needs a name" };
+      for (const key of ["name", "kind", "frame", "notes"] as const) if (patch[key] !== undefined) v[key] = patch[key]!.trim() || null as never;
+      flights.forEach((f) => { if (f.vehicle_id === v.vehicle_id) f.vehicle = v.name; });
+      return vehicleDetail(v.vehicle_id);
+    }
+    case "vehicle_create": {
+      const id = `vnew${vehicleList.length}`;
+      vehicleList.push({ vehicle_id: id, name: String(args.name).trim(), kind: null, board: null, board_uid: null, frame: null, notes: null, components: null });
+      return id;
+    }
+    case "vehicle_merge": {
+      const into = vehicleList.find((x) => x.vehicle_id === args.into)!;
+      flights.forEach((f) => { if (f.vehicle_id === args.from) { f.vehicle_id = into.vehicle_id; f.vehicle = into.name; } });
+      vehicleList = vehicleList.filter((x) => x.vehicle_id !== args.from);
+      return vehicleDetail(into.vehicle_id);
+    }
+    case "vehicle_delete":
+      if (flightsOf(String(args.vehicleId)).length > 0) throw { code: "store.invalid", message: "this vehicle has flights; move them to another vehicle or merge it first" };
+      vehicleList = vehicleList.filter((x) => x.vehicle_id !== args.vehicleId);
+      return null;
+    case "vehicle_components": {
+      const v = vehicleList.find((x) => x.vehicle_id === args.vehicleId)!;
+      v.components = args.path ? sampleParts : null;
+      return vehicleDetail(v.vehicle_id);
+    }
+    case "vehicle_configs": {
+      const mine = flightsOf(String(args.vehicleId));
+      if (mine.length === 0) return [];
+      const dated = mine.map((f) => f.start_utc).filter(Boolean).sort() as string[];
+      if (args.vehicleId !== "v4c2f8da305a0" || mine.length < 3) {
+        return [{ config_id: `c-${args.vehicleId}`, firmware: "PX4 v1.15.0", autopilot: "px4", flights: mine.length, first_used: dated[0] ?? null, last_used: dated[dated.length - 1] ?? null, params: 812, changed: null }];
+      }
+      const cut = [dated[0], dated[Math.floor(dated.length / 3)], dated[Math.floor((2 * dated.length) / 3)], dated[dated.length - 1]];
       return [
-        { vehicle_id: "v4c2f8da305a0", name: "MatekH743", kind: "copter", board: "MatekH743", frame: "QUAD/X", flights: 6 },
-        { vehicle_id: "v7551f40f0700", name: "PX4_SITL", kind: "copter", board: "PX4_SITL", frame: "Quadrotor", flights: 1 },
+        { config_id: "c1", firmware: "ArduCopter V4.6.3", autopilot: "ardupilot", flights: 2, first_used: cut[0], last_used: cut[1], params: 1284, changed: null },
+        { config_id: "c2", firmware: "ArduCopter V4.7.0", autopilot: "ardupilot", flights: mine.length - 3, first_used: cut[1], last_used: cut[2], params: 1297, changed: sampleDiff.length },
+        { config_id: "c3", firmware: "ArduCopter V4.7.0", autopilot: "ardupilot", flights: 1, first_used: cut[3], last_used: cut[3], params: 1297, changed: 2 },
       ];
+    }
+    case "config_diff":
+      if (args.before === args.after) return [];
+      return args.before === "c2" && args.after === "c3" ? sampleDiff.slice(0, 2) : sampleDiff;
+    case "config_params":
+      return ["ANGLE_MAX", "ATC_ANG_PIT_P", "ATC_ANG_RLL_P", "ATC_RAT_PIT_D", "ATC_RAT_PIT_P", "ATC_RAT_RLL_D", "ATC_RAT_RLL_P", "BATT_AMP_PERVLT", "BATT_CAPACITY", "BATT_LOW_VOLT", "FRAME_CLASS", "FRAME_TYPE", "INS_GYRO_FILTER", "MOT_SPIN_ARM", "MOT_SPIN_MIN", "PILOT_SPEED_UP", "RTL_ALT", "WPNAV_SPEED"]
+        .map((name, i) => ({ name, value: [3000, 4.5, 4.5, 0.0036, 0.135, 0.0036, 0.135, 40, 6000, 6.6, 1, 1, 40, 0.1, 0.15, 250, 1500, 800][i] }));
+    case "config_export":
+      return null;
     case "tags_list": {
       const counts = new Map<string, number>();
       flights.forEach((f) => f.tags.forEach((t) => counts.set(t, (counts.get(t) ?? 0) + 1)));
@@ -202,7 +291,9 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       return events(find()).filter((e) => e.severity >= Number(args.minSeverity ?? 0));
     case "flight_update": {
       const f = find();
-      const patch = args.patch as { title?: string; notes?: string; location?: string; rating?: number; tags?: string[] };
+      const patch = args.patch as { title?: string; notes?: string; location?: string; rating?: number; tags?: string[]; vehicle_id?: string };
+      const to = vehicleList.find((v) => v.vehicle_id === patch.vehicle_id);
+      if (to) { f.vehicle_id = to.vehicle_id; f.vehicle = to.name; }
       if (patch.tags !== undefined) f.tags = [...patch.tags].sort((a, b) => a.localeCompare(b));
       if (patch.title !== undefined) f.title = patch.title.trim() || null;
       if (patch.location !== undefined) f.location = patch.location.trim() || null;

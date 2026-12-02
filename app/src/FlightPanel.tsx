@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from "react";
-import { api, errorText, type EventRow, type FlightDetail, type Overview } from "./api";
+import { api, errorText, type EventRow, type FlightDetail, type Overview, type VehicleRow } from "./api";
 import { bytes, clock, distance, duration, fixed, height, lengthIn, speed, speedIn, startText } from "./format";
 import { Badges, EditableText, OverviewPlot, Stars, TagEditor, TrackThumb } from "./widgets";
 
@@ -26,6 +26,7 @@ export default function FlightPanel(props: {
   flightId: string;
   width: number;
   knownTags: string[];
+  vehicles: VehicleRow[];
   onReplay: () => void;
   onClose: () => void;
   onChanged: () => void;
@@ -94,7 +95,16 @@ export default function FlightPanel(props: {
       <p className="muted">
         {start.text}
         {start.estimated && <span title="The log has no GPS time; this date comes from the folder name or was typed in."> (estimated)</span>}
-        {flight.vehicle && <> · {flight.vehicle}</>}
+        {flight.vehicle_id && (
+          <>
+            {" · "}
+            <select className="quiet" value={flight.vehicle_id} onChange={(e) => save({ vehicle_id: e.target.value })} aria-label="Vehicle"
+              title="The vehicle this flight belongs to. Change it when the flight controller that wrote the log was on another aircraft; new vehicles are made on the Vehicles page.">
+              {!props.vehicles.some((v) => v.vehicle_id === flight.vehicle_id) && <option value={flight.vehicle_id}>{flight.vehicle}</option>}
+              {props.vehicles.map((v) => <option key={v.vehicle_id} value={v.vehicle_id}>{v.name}</option>)}
+            </select>
+          </>
+        )}
       </p>
       <div className="row">
         <button className="primary" onClick={props.onReplay} title="Play the flight back: video, plots and events on one clock">

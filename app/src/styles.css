@@ -460,3 +460,36 @@ button.link:disabled { opacity: 0.45; text-decoration: none; cursor: default; }
 .stage-hold { position: absolute; left: 50%; bottom: 0.6rem; transform: translateX(-50%); z-index: 6; display: flex; gap: 0.6rem; align-items: center;
   max-width: 92%; background: rgba(20, 20, 20, 0.9); color: #fff; padding: 0.45rem 0.7rem; border-radius: 8px; font-size: 0.88rem; }
 .stage-hold button { white-space: nowrap; padding: 0.15rem 0.6rem; }
+
+/* Vehicles: a list on the left, one vehicle on the right. */
+.vehicles { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(14rem, 18rem) 1fr; }
+.vehicle-list { border-right: 1px solid var(--line); padding: 0.8rem; overflow: auto; display: flex; flex-direction: column; gap: 0.6rem; }
+.vehicle-list ul { list-style: none; margin: 0; padding: 0; }
+.vehicle-list li button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; border: none; background: none; text-align: left; padding: 0.45rem 0.6rem; border-radius: 6px; }
+.vehicle-list li button:hover { background: var(--hover); }
+.vehicle-list li button.active { background: var(--selected); }
+.vehicle-name { font-weight: 600; overflow-wrap: anywhere; }
+.vehicle-list .row input { flex: 1; min-width: 0; }
+.vehicle-page { overflow: auto; padding: 1.2rem 1.6rem 2rem; max-width: 62rem; }
+.vehicle-page .row { margin: 0.5rem 0; flex-wrap: wrap; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.4rem 1.2rem; margin: 0.6rem 0 0.8rem; }
+.facts dt { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); }
+.facts dd { margin: 0; }
+table.configs tbody tr { cursor: default; }
+table.configs td, table.params-table td { white-space: nowrap; }
+.params { margin: 0.8rem 0; padding: 0.6rem 0.8rem 0.4rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.params h3 { margin: 0; }
+.params-scroll { max-height: 24rem; overflow: auto; margin: 0.4rem 0; }
+table.params-table tbody tr { cursor: default; }
+table.params-table td:first-child { font-family: ui-monospace, monospace; font-size: 0.86rem; }
+.parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.6rem; margin: 0.4rem 0 0.6rem; }
+.part { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.7rem; }
+.part-name { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); }
+.part dl { margin: 0.3rem 0 0; font-size: 0.86rem; }
+.part dl div { display: flex; justify-content: space-between; gap: 0.8rem; }
+.part dt { color: var(--ink-2); }
+.part dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+button.risky { border-color: var(--critical); color: var(--critical); }
+.pad { padding: 0.4rem 0.6rem; }
+select.quiet { border: none; background: none; color: inherit; padding: 0 0.2rem; font: inherit; max-width: 14rem; }
+select.quiet:hover, select.quiet:focus { background: var(--hover); }

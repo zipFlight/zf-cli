@@ -15,9 +15,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
-    FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions, Library,
-    LibraryInfo, MediaTools, Overview, SYNC_CONFIDENT, SeriesData, SeriesInfo, SeriesRequest,
-    SyncFound, SyncMethod, TagRow, VehicleRow, VideoRow, find_sync, prepare_video,
+    ConfigRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions,
+    Library, LibraryInfo, MediaTools, Overview, ParamDiff, ParamRow, SYNC_CONFIDENT, SeriesData,
+    SeriesInfo, SeriesRequest, SyncFound, SyncMethod, TagRow, VehicleDetail, VehiclePatch,
+    VehicleRow, VideoRow, find_sync, prepare_video,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -183,6 +184,100 @@ fn flights_list(
 #[tauri::command(async)]
 fn vehicles_list(state: State<AppState>) -> Api<Vec<VehicleRow>> {
     state.with_library(|lib| Ok(lib.catalog().vehicles()?))
+}
+
+fn vehicle_detail(lib: &Library, vehicle_id: &str) -> Api<VehicleDetail> {
+    lib.catalog().vehicle(vehicle_id)?.ok_or_else(|| {
+        ApiError::new(
+            "vehicle.missing",
+            "This vehicle is no longer in the library.",
+        )
+    })
+}
+
+#[tauri::command(async)]
+fn vehicle_get(state: State<AppState>, vehicle_id: String) -> Api<VehicleDetail> {
+    state.with_library(|lib| vehicle_detail(lib, &vehicle_id))
+}
+
+#[tauri::command(async)]
+fn vehicle_update(
+    state: State<AppState>,
+    vehicle_id: String,
+    patch: VehiclePatch,
+) -> Api<VehicleDetail> {
+    state.with_library(|lib| {
+        lib.catalog().update_vehicle(&vehicle_id, &patch)?;
+        vehicle_detail(lib, &vehicle_id)
+    })
+}
+
+/// Makes a vehicle by hand and returns its id.
+#[tauri::command(async)]
+fn vehicle_create(state: State<AppState>, name: String) -> Api<String> {
+    state.with_library(|lib| Ok(lib.catalog().create_vehicle(&name)?))
+}
+
+/// Merges vehicle `from` into `into`; `from` is gone afterwards.
+#[tauri::command(async)]
+fn vehicle_merge(state: State<AppState>, from: String, into: String) -> Api<VehicleDetail> {
+    state.with_library(|lib| {
+        lib.catalog().merge_vehicles(&from, &into)?;
+        vehicle_detail(lib, &into)
+    })
+}
+
+/// Removes a vehicle that has no flights.
+#[tauri::command(async)]
+fn vehicle_delete(state: State<AppState>, vehicle_id: String) -> Api<()> {
+    state.with_library(|lib| Ok(lib.catalog().delete_vehicle(&vehicle_id)?))
+}
+
+/// Reads a parts list (`vehicle_components.json` of ArduPilot Methodic Configurator) from
+/// `path` into the vehicle; without a path, removes the one it has.
+#[tauri::command(async)]
+fn vehicle_components(
+    state: State<AppState>,
+    vehicle_id: String,
+    path: Option<String>,
+) -> Api<VehicleDetail> {
+    let text =
+        match &path {
+            Some(path) => Some(std::fs::read_to_string(path).map_err(|err| {
+                ApiError::new("io.read", format!("{path} could not be read: {err}"))
+            })?),
+            None => None,
+        };
+    state.with_library(|lib| {
+        lib.catalog()
+            .set_vehicle_components(&vehicle_id, text.as_deref())?;
+        vehicle_detail(lib, &vehicle_id)
+    })
+}
+
+/// The parameter sets a vehicle's flights used, oldest first.
+#[tauri::command(async)]
+fn vehicle_configs(state: State<AppState>, vehicle_id: String) -> Api<Vec<ConfigRow>> {
+    state.with_library(|lib| Ok(lib.catalog().vehicle_configs(&vehicle_id)?))
+}
+
+/// The parameters that differ between two configs.
+#[tauri::command(async)]
+fn config_diff(state: State<AppState>, before: String, after: String) -> Api<Vec<ParamDiff>> {
+    state.with_library(|lib| Ok(lib.catalog().config_diff(&before, &after)?))
+}
+
+#[tauri::command(async)]
+fn config_params(state: State<AppState>, config_id: String) -> Api<Vec<ParamRow>> {
+    state.with_library(|lib| Ok(lib.catalog().config_params(&config_id)?))
+}
+
+/// Writes a config to `path` as a parameter file (`NAME,value` lines).
+#[tauri::command(async)]
+fn config_export(state: State<AppState>, config_id: String, path: String) -> Api<()> {
+    let text = state.with_library(|lib| Ok(lib.catalog().config_text(&config_id)?))?;
+    std::fs::write(&path, text)
+        .map_err(|err| ApiError::new("io.write", format!("{path} could not be written: {err}")))
 }
 
 #[tauri::command(async)]
@@ -707,6 +802,16 @@ pub fn run() {
             library_info,
             flights_list,
             vehicles_list,
+            vehicle_get,
+            vehicle_update,
+            vehicle_create,
+            vehicle_merge,
+            vehicle_delete,
+            vehicle_components,
+            vehicle_configs,
+            config_diff,
+            config_params,
+            config_export,
             tags_list,
             flight_get,
             events_list,

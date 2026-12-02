@@ -155,6 +155,36 @@ export type VehicleRow = {
   frame: string | null;
   flights: number;
 };
+/** Everything about one vehicle. */
+export type VehicleDetail = {
+  vehicle_id: string;
+  name: string;
+  kind: string | null;
+  board: string | null;
+  board_uid: string | null;
+  frame: string | null;
+  notes: string | null;
+  /** The parts list: the content of a vehicle_components.json of ArduPilot Methodic Configurator. */
+  components: unknown;
+  flights: number;
+  flight_s: number;
+  first_flight: string | null;
+  last_flight: string | null;
+  configs: number;
+};
+/** One parameter set in a vehicle's history. `changed` counts differences from the one before. */
+export type ConfigRow = {
+  config_id: string;
+  firmware: string | null;
+  autopilot: string | null;
+  flights: number;
+  first_used: string | null;
+  last_used: string | null;
+  params: number;
+  changed: number | null;
+};
+export type ParamDiff = { name: string; before: number | null; after: number | null };
+export type ParamRow = { name: string; value: number | null };
 export type FlightFilter = {
   text?: string;
   vehicle_id?: string;
@@ -168,7 +198,15 @@ export type FlightFilter = {
 };
 export type SortKey = "start" | "title" | "duration" | "distance" | "max_alt" | "imported";
 export type FlightSort = { by: SortKey; descending: boolean };
-export type FlightPatch = { title?: string; notes?: string; location?: string; rating?: number; tags?: string[] };
+export type FlightPatch = {
+  title?: string;
+  notes?: string;
+  location?: string;
+  rating?: number;
+  tags?: string[];
+  /** Moves the flight to another vehicle. */
+  vehicle_id?: string;
+};
 export type Overview = { t_s: number[]; signals: Record<string, (number | null)[]> };
 export type ImportOptions = { link?: boolean; date?: string; reimport?: boolean };
 export type JobProgress = { job_id: number; done: number; total: number; current: string | null };
@@ -207,6 +245,20 @@ export const api = {
   libraryOpen: (path: string) => call<LibraryInfo>("library_open", { path }),
   flights: (filter: FlightFilter, sort: FlightSort) => call<FlightRow[]>("flights_list", { filter, sort }),
   vehicles: () => call<VehicleRow[]>("vehicles_list"),
+  vehicle: (vehicleId: string) => call<VehicleDetail>("vehicle_get", { vehicleId }),
+  updateVehicle: (vehicleId: string, patch: { name?: string; kind?: string; frame?: string; notes?: string }) =>
+    call<VehicleDetail>("vehicle_update", { vehicleId, patch }),
+  /** Makes a vehicle by hand; returns its id. */
+  createVehicle: (name: string) => call<string>("vehicle_create", { name }),
+  /** Merges `from` into `into`; `from` is gone afterwards. */
+  mergeVehicles: (from: string, into: string) => call<VehicleDetail>("vehicle_merge", { from, into }),
+  deleteVehicle: (vehicleId: string) => call<void>("vehicle_delete", { vehicleId }),
+  /** Reads a parts list from a file into the vehicle; `null` removes the one it has. */
+  vehicleComponents: (vehicleId: string, path: string | null) => call<VehicleDetail>("vehicle_components", { vehicleId, path }),
+  vehicleConfigs: (vehicleId: string) => call<ConfigRow[]>("vehicle_configs", { vehicleId }),
+  configDiff: (before: string, after: string) => call<ParamDiff[]>("config_diff", { before, after }),
+  configParams: (configId: string) => call<ParamRow[]>("config_params", { configId }),
+  exportConfig: (configId: string, path: string) => call<void>("config_export", { configId, path }),
   tags: () => call<TagRow[]>("tags_list"),
   flight: (flightId: string) => call<FlightDetail>("flight_get", { flightId }),
   events: (flightId: string, minSeverity = 0) => call<EventRow[]>("events_list", { flightId, minSeverity }),
@@ -256,6 +308,21 @@ export async function pickLogs(folder: boolean): Promise<string[]> {
     : await open({ multiple: true, filters: [{ name: "Flight logs", extensions: ["bin", "BIN", "ulg", "ULG"] }] });
   if (!picked) return [];
   return Array.isArray(picked) ? picked : [picked];
+}
+
+/** Lets the user pick one JSON file. Nothing when they cancel. */
+export async function pickJson(): Promise<string | null> {
+  if (!inDesktopApp) return "/sample/vehicle_components.json";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ multiple: false, filters: [{ name: "JSON", extensions: ["json", "JSON"] }] });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** Asks where to save a file, offering `name`. Nothing when the user cancels. */
+export async function pickSavePath(name: string): Promise<string | null> {
+  if (!inDesktopApp) return `/sample/${name}`;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return (await save({ defaultPath: name })) ?? null;
 }
 
 /** Lets the user pick video files. Empty when they cancel. */

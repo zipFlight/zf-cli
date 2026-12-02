@@ -450,3 +450,8 @@ kbd { font: inherit; font-size: 0.9em; border: 1px solid currentColor; border-ra
 .video-order button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
 .video-order select { border-radius: 0; max-width: 16rem; }
 button.link:disabled { opacity: 0.45; text-decoration: none; cursor: default; }
+
+.find-place { display: inline-flex; }
+.find-place select { width: 4.2rem; border-left: none; border-radius: 0 6px 6px 0; }
+.find-place button:not(:last-child) { border-radius: 6px 0 0 6px; }
+.banner.guess { background: color-mix(in srgb, var(--warning) 16%, var(--surface)); border: 1px solid var(--warning); border-radius: 6px; padding: 0.5rem 0.7rem; font-size: 0.9rem; }

@@ -63,12 +63,12 @@ const videos: Record<string, VideoRow[]> = {};
 const sampleVideo = (flightId: string, n: number): VideoRow => ({
   file_id: `v${flightId}${n}`, flight_id: flightId, name: n === 0 ? "dvr.mp4" : `dvr-${n + 1}.mp4`, duration_s: 35, width: 1280, height: 720, fps: 30,
   codec: "h264", has_audio: false, offset_us: 0, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
-  thumb_path: null, original_in_library: true,
+  thumb_path: null, original_in_library: true, sync_conf: null,
 });
 
 /** The same rule as the library's: videos nothing holds in place are glued to a neighbour. */
 function layOut(list: VideoRow[]) {
-  const fixed = (v: VideoRow) => v.sync_method === "manual" || v.sync_method === "metadata";
+  const fixed = (v: VideoRow) => v.sync_method !== "none" && v.sync_method !== "before";
   let end = 0;
   list.forEach((v, i) => {
     const length = v.duration_s * 1e6;
@@ -238,12 +238,36 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
       v.offset_us = Number(args.offsetUs);
       v.sync_method = "manual";
+      v.sync_conf = null;
       layOut(videos[v.flight_id]);
       return v;
+    }
+    case "video_sync": {
+      const v = allVideos().find((x) => x.file_id === args.fileId);
+      if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
+      if (args.method === "audio" && !v.has_audio) throw { code: "store.invalid", message: "this video has no sound" };
+      // Made up: a second search of the same video comes back unsure, to show that case too.
+      const sure = v.sync_method !== "motion";
+      for (let i = 0; i <= 10; i++) {
+        setTimeout(() => {
+          emit("sync://progress", { job_id: 3, file_id: v.file_id, fraction: i / 10 });
+          if (i < 10) return;
+          const found = { file_id: v.file_id, method: "motion", offset_us: sure ? 95.3e6 : 301.7e6, confidence: sure ? 0.82 : 0.23, score: sure ? 0.74 : 0.31 };
+          if (sure) {
+            v.offset_us = found.offset_us;
+            v.sync_method = "motion";
+            v.sync_conf = found.confidence;
+            layOut(videos[v.flight_id]);
+          }
+          emit("sync://done", { job_id: 3, file_id: v.file_id, found, placed: sure, cancelled: false, error: null });
+        }, 150 * (i + 1));
+      }
+      return 3;
     }
     case "video_reset": {
       const v = allVideos().find((x) => x.file_id === args.fileId);
       if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
+      v.sync_conf = null;
       if (v.sync_method !== "none") v.sync_method = "none";
       else if (v.offset_us !== 0) { v.sync_method = "manual"; v.offset_us = 0; }
       layOut(videos[v.flight_id]);
@@ -258,7 +282,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       if (to !== from) {
         list.splice(from, 1);
         const next = list[to];
-        v.sync_method = next && (next.sync_method === "manual" || next.sync_method === "metadata") && next.offset_us - v.duration_s * 1e6 >= 0 ? "before" : "none";
+        v.sync_method = next && next.sync_method !== "none" && next.sync_method !== "before" && next.offset_us - v.duration_s * 1e6 >= 0 ? "before" : "none";
         list.splice(to, 0, v);
         layOut(list);
       }

@@ -81,6 +81,18 @@ guesses, not commitments. Total: about 14 weeks.
 | Several videos per flight in the player: the one covering the moment is shown and the player changes over while playing; a chooser keeps one on screen (for two cameras); all extents on the scrubber; "Add another…" | Done; checked in a browser with two copies of a real clip. Two videos at once (side by side) is not built |
 | Order of a flight's videos (schema 5, `videos.seq`): a video the camera's clock puts inside the flight is held there, one placed by hand is held there, any other follows the video before it, so clips without a usable time play one after another as attached. ◀ ▶ move a video in the order; Reset goes back in two steps (where it belongs, then the start of the flight); progress of the playback copy shows over the stage in every view | Done. Open: setting the start time of a flight without GPS in the app (today only `zf import --date … --reimport`), which is what lets camera clocks place videos on such flights |
 
+
+## M4 status (2026-12-01)
+
+| Item | Status |
+|---|---|
+| `zf-sync`: correlation of two signals at every shift (own FFT, no new dependency), scored on the overlapping part, place between samples, confidence from the best place against its nearest rival and its own strength | Done; 9 tests with known offsets |
+| `zf-media`: how much the picture changes (10 a second) and how loud the sound is between 100 and 2000 Hz (50 a second), read from the playback copy | Done |
+| `zf-store::sync`: the log's side from the canonical signals (turn rate from attitude; ESC speed, else motor outputs, else throttle), plan / find / record, `sync_method` `audio` or `motion` with `sync_conf`; a camera clock inside the flight limits the search to 5 minutes around it | Done; end-to-end test recovers a known start within 0.1 s by picture and by sound, and leaves an unrelated video alone |
+| `zf sync <flight> [--method auto\|audio\|motion] [--always]` | Done |
+| App: "Find its place" on the replay page, progress with Cancel, placed only when at least 50% sure, otherwise the best guess is offered | Done; checked in a browser on sample data |
+| Two-point lock (sets `drift_ppm`); search on attach; trying it on real flight pairs | Open. The only real pair so far (flight 83 with a 35 s clip at about 1 frame a second) is too little to place: 6% sure, correctly not placed |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.

@@ -496,7 +496,9 @@ units and whether numeric; the canonical signals appear first as type `Signals`)
 `msg_type`, `field`, `instance`, `from_s`, `to_s`, `buckets`; returns `t_s[]`, `min[]`, `max[]` and the sample count, read
 from the min/max level file when a bucket is 40 ms or wider), `video_attach` (`flight_id`, `paths[]`, `link`; events
 `video://progress {job_id, flight_id, done, total, current, fraction}` and `video://done`),
-`video_set_offset` (`file_id`, `offset_us`), `video_reset` (`file_id`; one step back per call, returns the flight's
+`video_sync` (`file_id`, `method?` = `audio` | `motion`; returns a job id; events `sync://progress {job_id, file_id, fraction}`
+and `sync://done {job_id, file_id, found?, placed, cancelled, error?}` with `found` = `{method, offset_us, confidence, score}`;
+the video is placed only when `confidence` is at least 0.5), `video_set_offset` (`file_id`, `offset_us`), `video_reset` (`file_id`; one step back per call, returns the flight's
 videos), `video_move` (`file_id`, `by`; returns the flight's videos), `video_remove`. `videos.sync_method` says what holds a
 video in place: `metadata`, `manual`, or nothing: `none` (starts where the video before it in `seq` ends) or `before` (ends
 where the fixed video after it starts); the loose ones are laid out again after every change and the result kept in `offset_us`. `flight_get` includes `videos[]`

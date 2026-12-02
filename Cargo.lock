@@ -5446,6 +5446,7 @@ dependencies = [
  "zf-ingest",
  "zf-media",
  "zf-model",
+ "zf-sync",
 ]
 
 [[package]]

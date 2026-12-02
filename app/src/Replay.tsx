@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, errorText, fileUrl, onEvent, pickVideos,
-  type EventRow, type FlightDetail, type VideoDone, type VideoProgress, type VideoRow,
+  type EventRow, type FlightDetail, type SyncDone, type SyncMethod, type SyncProgress, type VideoDone, type VideoProgress, type VideoRow,
 } from "./api";
 import { clock, startText } from "./format";
 import PlotStack from "./PlotStack";
@@ -51,6 +51,9 @@ export default function Replay(props: {
   /** The video on screen and in the placement row; playback moves it on, and so can the user. */
   const [selected, setSelected] = useState<string | null>(null);
   const [progress, setProgress] = useState<VideoProgress | null>(null);
+  // A search for a video's place that is running, and how the last one ended.
+  const [searching, setSearching] = useState<SyncProgress | null>(null);
+  const [searched, setSearched] = useState<SyncDone | null>(null);
   const [allEvents, setAllEvents] = useState(false);
   const videoEl = useRef<HTMLVideoElement>(null);
   // What the stage shows when the flight has both a video and a track: one of them, or both
@@ -254,6 +257,14 @@ export default function Replay(props: {
         load();
         props.onChanged();
       }),
+      onEvent<SyncProgress>("sync://progress", (p) => setSearching((now) => (now && now.file_id === p.file_id ? p : now))),
+      onEvent<SyncDone>("sync://done", (done) => {
+        setSearching((now) => (now && now.file_id === done.file_id ? null : now));
+        if (done.cancelled) return;
+        if (done.error) setFailure(done.error.message);
+        setSearched(done);
+        if (done.placed) load();
+      }),
     ];
     return () => subscriptions.forEach((s) => s.then((off) => off()));
   }, [flightId, load, props.onChanged]);
@@ -298,6 +309,20 @@ export default function Replay(props: {
     window.clearTimeout(saveTimer.current);
     setSelected(video.file_id);
     api.resetVideo(video.file_id).then(() => load()).then(() => setPlacing(null)).catch((err) => setFailure(errorText(err)));
+  };
+  const findPlace = (method: SyncMethod | null) => {
+    if (!video) return;
+    window.clearTimeout(saveTimer.current);
+    setSelected(video.file_id);
+    setSearched(null);
+    setFailure(null);
+    setSearching({ job_id: 0, file_id: video.file_id, fraction: 0 });
+    api.syncVideo(video.file_id, method)
+      .then((job_id) => setSearching((now) => (now ? { ...now, job_id } : now)))
+      .catch((err) => {
+        setSearching(null);
+        setFailure(errorText(err));
+      });
   };
   const moveInOrder = (by: number) => {
     if (!video) return;
@@ -345,11 +370,15 @@ export default function Replay(props: {
   const place_ = videos.indexOf(video as VideoRow);
   const held =
     video?.sync_method === "metadata" ? "from the camera's clock"
+    : video?.sync_method === "audio" || video?.sync_method === "motion"
+      ? `found by its ${video.sync_method === "audio" ? "sound" : "picture"}${video.sync_conf != null ? `, ${Math.round(video.sync_conf * 100)}% sure` : ""}`
     : video?.sync_method === "manual" ? "set by hand"
     : video?.sync_method === "before" ? "ends where the next video starts"
     : place_ > 0 ? "follows the video before it" : "at the start of the flight";
   // Reset has nothing to do for a video that is where it belongs and at the start already.
-  const canReset = video !== null && !(Math.abs(start) < 0.05 && video.sync_method !== "manual" && video.sync_method !== "before");
+  const canReset = video !== null && !(Math.abs(start) < 0.05 && (video.sync_method === "none" || video.sync_method === "metadata"));
+  // The last search, when it is about the video on screen and did not place it.
+  const guess = searched && video && searched.file_id === video.file_id && !searched.placed ? searched.found : null;
   const showMap = hasTrack && (view !== "video" || !hasVideo);
   const showVideo = !hasTrack || (hasVideo && view !== "map");
   const both = showMap && showVideo;
@@ -404,6 +433,13 @@ export default function Replay(props: {
                 <span>Making the playback copy{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</span>
                 <progress value={progress.fraction} max={1} />
                 <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
+              </div>
+            )}
+            {searching && !progress && (
+              <div className="stage-progress" role="status">
+                <span>Comparing the video with the log…</span>
+                <progress value={searching.fraction} max={1} />
+                <button onClick={() => api.cancelJob(searching.job_id)} disabled={searching.job_id === 0}>Cancel</button>
               </div>
             )}
             {showMap && (
@@ -500,6 +536,22 @@ export default function Replay(props: {
                 title="Keep the picture shown now and say it belongs to the flight time shown now">
                 Picture is now
               </button>
+              <span className="find-place" role="group">
+                <button onClick={() => findPlace(null)} disabled={searching !== null || progress !== null}
+                  title={video.has_audio
+                    ? "Look for where this video belongs by comparing it with the log: the sound of the motors against the motor outputs, and how the picture moves against how the craft turns. The surer of the two is taken."
+                    : "Look for where this video belongs by comparing how the picture moves with how the craft turns in the log."}>
+                  Find its place
+                </button>
+                {video.has_audio && (
+                  <select value="" aria-label="Find its place by one method" disabled={searching !== null || progress !== null}
+                    onChange={(e) => e.target.value && findPlace(e.target.value as SyncMethod)}>
+                    <option value="">by…</option>
+                    <option value="audio">its sound</option>
+                    <option value="motion">its picture</option>
+                  </select>
+                )}
+              </span>
               <button className="link" onClick={reset} disabled={!canReset}
                 title="Take back the placement: first to where the video belongs (the camera's time, or right after the video before it), then to the start of the flight">Reset</button>
               <span className="spacer" />
@@ -507,6 +559,16 @@ export default function Replay(props: {
               <button className="link" onClick={attach} disabled={progress !== null}>Add another…</button>
               <button className="link" onClick={removeVideo}>Detach</button>
             </div>
+          )}
+
+          {guess && video && (
+            <p className="banner guess">
+              No place stood out clearly enough to put the video there ({Math.round(guess.confidence * 100)}% sure).
+              The best guess, by its {guess.method === "audio" ? "sound" : "picture"}, is that it starts
+              at <strong>{preciseClock((guess.offset_us - flight.first_t_us) / 1e6)}</strong> of the flight.{" "}
+              <button className="link" onClick={() => { setSearched(null); place((guess.offset_us - flight.first_t_us) / 1e6); }}>Put it there</button>{" "}
+              <button className="link" onClick={() => setSearched(null)}>Dismiss</button>
+            </p>
           )}
 
           <ul className="events replay-events">

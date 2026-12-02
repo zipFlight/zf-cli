@@ -12,6 +12,7 @@ pub mod query;
 pub mod schema;
 pub mod series;
 pub mod summary;
+pub mod sync;
 pub mod video;
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ pub use query::{
     Overview, SortKey, TagRow, VehicleRow,
 };
 pub use series::{SeriesData, SeriesInfo, SeriesRequest};
+pub use sync::{SYNC_CONFIDENT, SyncFound, SyncMethod, SyncPlan, find_sync};
 pub use video::{PreparedVideo, VideoPlan, VideoRow, prepare_video};
 pub use zf_media::Tools as MediaTools;
 pub use zf_model as model;

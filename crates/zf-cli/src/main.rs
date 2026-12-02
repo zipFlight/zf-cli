@@ -82,6 +82,20 @@ enum Command {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Find where a flight's videos belong on its timeline, from their picture or sound.
+    Sync {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// What to compare: `audio` (the sound of the motors), `motion` (how the picture
+        /// moves), or `auto` for whichever is surer.
+        #[arg(long, default_value = "auto")]
+        method: String,
+        /// Place the videos even where the result is not a confident one.
+        #[arg(long)]
+        always: bool,
+        /// Flight id, as shown by `zf list`.
+        flight: String,
+    },
     /// Check a library against its catalog.
     Verify {
         #[arg(long, env = "ZF_LIBRARY")]
@@ -126,6 +140,12 @@ fn main() -> ExitCode {
             flight,
             paths,
         } => report(video(&library, link, &flight, &paths)),
+        Command::Sync {
+            library,
+            method,
+            always,
+            flight,
+        } => report(sync(&library, &method, always, &flight)),
         Command::List { library, json } => report(list(&library, json)),
         Command::Verify { library, hashes } => report(verify(&library, hashes)),
     }
@@ -252,6 +272,78 @@ fn list(library: &Path, json: bool) -> zf_store::Result<bool> {
     Ok(true)
 }
 
+fn sync(library: &Path, method: &str, always: bool, flight: &str) -> zf_store::Result<bool> {
+    use std::io::Write;
+    use zf_store::SyncMethod;
+    let method = match method {
+        "auto" => None,
+        "audio" => Some(SyncMethod::Audio),
+        "motion" => Some(SyncMethod::Motion),
+        other => {
+            return Err(zf_store::StoreError::Invalid(format!(
+                "unknown method {other}; use auto, audio or motion"
+            )));
+        }
+    };
+    let tools = zf_store::MediaTools::find()?;
+    let lib = Library::open(library)?;
+    let detail = lib
+        .flight(flight)?
+        .ok_or_else(|| zf_store::StoreError::Invalid(format!("no flight {flight}")))?;
+    let videos = lib.videos(flight)?;
+    if videos.is_empty() {
+        println!("this flight has no videos");
+        return Ok(false);
+    }
+    let mut all_ok = true;
+    for video in videos {
+        let name = video.name.clone().unwrap_or_else(|| "video".into());
+        let mut shown = -1i32;
+        let mut progress = |fraction: f64| {
+            let percent = (fraction * 100.0) as i32;
+            if percent != shown {
+                shown = percent;
+                eprint!("\r{name}: comparing with the log {percent:3}%");
+                let _ = std::io::stderr().flush();
+            }
+        };
+        let result = lib.sync_video(
+            &video.file_id,
+            method,
+            always,
+            &tools,
+            &mut progress,
+            &CancelToken::new(),
+        );
+        eprint!("\r\x1b[K");
+        match result {
+            Ok((found, recorded)) => {
+                let at = (found.offset_us - detail.first_t_us) as f64 / 1e6;
+                println!(
+                    "{name}: by its {}, starts {:.1} s into the flight, {:.0}% sure; {}",
+                    match found.method {
+                        SyncMethod::Audio => "sound",
+                        SyncMethod::Motion => "picture",
+                    },
+                    at,
+                    found.confidence * 100.0,
+                    if recorded {
+                        "placed there"
+                    } else {
+                        "not sure enough, left where it was (--always places it anyway)"
+                    }
+                );
+                all_ok &= recorded;
+            }
+            Err(err) => {
+                println!("{name}: {err}");
+                all_ok = false;
+            }
+        }
+    }
+    Ok(all_ok)
+}
+
 fn video(library: &Path, link: bool, flight: &str, paths: &[PathBuf]) -> zf_store::Result<bool> {
     use std::io::Write;
     let tools = zf_store::MediaTools::find()?;
@@ -295,6 +387,8 @@ fn video(library: &Path, link: bool, flight: &str, paths: &[PathBuf]) -> zf_stor
                 match v.sync_method.as_str() {
                     "metadata" => "the camera's clock",
                     "manual" => "hand",
+                    "audio" => "its sound",
+                    "motion" => "its picture",
                     _ => "nothing yet (starts with the log)",
                 }
             ),

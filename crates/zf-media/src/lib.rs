@@ -431,6 +431,169 @@ pub fn make_thumbnail(tools: &Tools, source: &Path, dest: &Path, at_s: f64) -> R
     Ok(())
 }
 
+/// Runs ffmpeg writing raw data to its output and hands that on in pieces of `piece` bytes.
+/// `expected` is how many pieces should come, for `progress`.
+fn read_raw(
+    tools: &Tools,
+    args: &[&OsStr],
+    piece: usize,
+    expected: f64,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+    each: &mut dyn FnMut(&[u8]),
+) -> Result<()> {
+    let mut child = Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(args)
+        .arg("pipe:1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                MediaError::ToolMissing("ffmpeg", "ZF_FFMPEG")
+            } else {
+                MediaError::Io(err)
+            }
+        })?;
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut buffer = vec![0u8; piece];
+    let mut count = 0usize;
+    let mut cancelled = false;
+    while stdout.read_exact(&mut buffer).is_ok() {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+        each(&buffer);
+        count += 1;
+        if count.is_multiple_of(64) && expected > 0.0 {
+            progress((count as f64 / expected).clamp(0.0, 0.99));
+        }
+    }
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    if cancelled || cancel.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    if !status.success() {
+        return Err(MediaError::Failed {
+            tool: "ffmpeg",
+            message: tail(&errors),
+        });
+    }
+    progress(1.0);
+    Ok(())
+}
+
+/// How much the picture changes, `rate_hz` times a second: the mean difference in brightness
+/// between each moment and the one before, on a picture shrunk to a thumbnail. Entry `i`
+/// belongs to time `i / rate_hz`; the first has nothing before it and is not a number.
+/// A camera that turns makes this rise; one that holds still on a still scene leaves it low.
+pub fn motion_signal(
+    tools: &Tools,
+    video: &Path,
+    rate_hz: u32,
+    duration_s: f64,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<Vec<f64>> {
+    const WIDTH: usize = 48;
+    const HEIGHT: usize = 27;
+    let filter = format!("fps={rate_hz},scale={WIDTH}:{HEIGHT}:flags=area,format=gray");
+    let args: Vec<&OsStr> = [
+        "-i".as_ref(),
+        video.as_os_str(),
+        "-map".as_ref(),
+        "0:v:0".as_ref(),
+        "-vf".as_ref(),
+        filter.as_ref(),
+        "-f".as_ref(),
+        "rawvideo".as_ref(),
+    ]
+    .to_vec();
+    let mut signal = Vec::new();
+    let mut previous: Option<Vec<u8>> = None;
+    read_raw(
+        tools,
+        &args,
+        WIDTH * HEIGHT,
+        duration_s * f64::from(rate_hz),
+        progress,
+        cancel,
+        &mut |frame| {
+            signal.push(match &previous {
+                Some(before) => {
+                    let total: u32 = frame
+                        .iter()
+                        .zip(before)
+                        .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                        .sum();
+                    f64::from(total) / (WIDTH * HEIGHT) as f64
+                }
+                None => f64::NAN,
+            });
+            previous = Some(frame.to_vec());
+        },
+    )?;
+    Ok(signal)
+}
+
+/// How loud the video's sound is, `rate_hz` times a second, in the band where motors and
+/// propellers are heard (100 to 2000 Hz). Entry `i` covers the time from `i / rate_hz` on.
+/// Empty when the file has no sound.
+pub fn sound_level(
+    tools: &Tools,
+    video: &Path,
+    rate_hz: u32,
+    duration_s: f64,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<Vec<f64>> {
+    const SAMPLE_RATE: u32 = 8000;
+    let per_entry = (SAMPLE_RATE / rate_hz) as usize;
+    let args: Vec<&OsStr> = [
+        "-i".as_ref(),
+        video.as_os_str(),
+        "-map".as_ref(),
+        "0:a:0".as_ref(),
+        "-af".as_ref(),
+        "highpass=f=100,lowpass=f=2000".as_ref(),
+        "-ar".as_ref(),
+        "8000".as_ref(),
+        "-ac".as_ref(),
+        "1".as_ref(),
+        "-f".as_ref(),
+        "s16le".as_ref(),
+    ]
+    .to_vec();
+    let mut signal = Vec::new();
+    read_raw(
+        tools,
+        &args,
+        per_entry * 2,
+        duration_s * f64::from(rate_hz),
+        progress,
+        cancel,
+        &mut |bytes| {
+            let energy: f64 = bytes
+                .chunks_exact(2)
+                .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])).powi(2))
+                .sum();
+            signal.push((energy / per_entry as f64).sqrt());
+        },
+    )?;
+    Ok(signal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

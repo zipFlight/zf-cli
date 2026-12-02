@@ -78,9 +78,12 @@ export type VideoRow = {
   drift_ppm: number;
   /**
    * What holds the video in place: the camera's clock, the user, or nothing: `none` follows
-   * the video before it, `before` ends where the video after it starts.
+   * the video before it, `before` ends where the video after it starts. `audio` and `motion`
+   * are places found by comparing the video's sound or picture with the log.
    */
-  sync_method: "none" | "before" | "metadata" | "manual";
+  sync_method: "none" | "before" | "metadata" | "manual" | "audio" | "motion";
+  /** How sure a place found from sound or picture is, 0 to 1. */
+  sync_conf: number | null;
   /** Absolute paths on this computer. */
   proxy_path: string;
   thumb_path: string | null;
@@ -119,6 +122,18 @@ export type VideoDone = {
   attached: VideoRow[];
   failed: { path: string; code: string; message: string }[];
   cancelled: boolean;
+};
+export type SyncMethod = "audio" | "motion";
+export type SyncFound = { file_id: string; method: SyncMethod; offset_us: number; confidence: number; score: number };
+export type SyncProgress = { job_id: number; file_id: string; fraction: number };
+/** How a search for a video's place ended. `placed` only when the result was a confident one. */
+export type SyncDone = {
+  job_id: number;
+  file_id: string;
+  found: SyncFound | null;
+  placed: boolean;
+  cancelled: boolean;
+  error: { code: string; message: string } | null;
 };
 export type EventRow = {
   event_id: number;
@@ -205,6 +220,8 @@ export const api = {
   /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */
   attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number) =>
     call<number>("video_attach", { flightId, paths, link, maxHeight }),
+  /** Looks for a video's place from its sound or picture; `null` tries what is possible. Returns the job. */
+  syncVideo: (fileId: string, method: SyncMethod | null) => call<number>("video_sync", { fileId, method }),
   setVideoOffset: (fileId: string, offsetUs: number) =>
     call<VideoRow>("video_set_offset", { fileId, offsetUs: Math.round(offsetUs) }),
   /** Takes back a placement, one step per call; returns the flight's videos in their order. */

@@ -50,8 +50,11 @@ pub struct VideoRow {
     pub drift_ppm: f64,
     /// What holds the video at `offset_us`: `metadata` (the camera's clock), `manual` (the
     /// user), or nothing: `none` (it follows the video before it) or `before` (it ends where
-    /// the video after it starts).
+    /// the video after it starts). `audio` and `motion` are places found by comparing the
+    /// video with the log; they hold the video like `manual` does.
     pub sync_method: String,
+    /// How sure a found place is, 0 to 1; only with `audio` and `motion`.
+    pub sync_conf: Option<f64>,
     /// The playback copy and the thumbnail, as absolute paths.
     pub proxy_path: String,
     pub thumb_path: Option<String>,
@@ -411,7 +414,7 @@ impl Library {
         let sql = format!(
             "SELECT v.file_id, v.flight_id, x.orig_name, v.duration_s, v.width, v.height, v.fps, v.codec,
                     v.has_audio, v.offset_us, v.drift_ppm, v.sync_method, f.dir, v.proxy_path,
-                    v.thumb_path, x.linked
+                    v.thumb_path, x.linked, v.sync_conf
              FROM videos v JOIN files x USING (file_id) JOIN flights f ON f.flight_id = v.flight_id
              WHERE {condition} ORDER BY v.seq NULLS LAST, v.offset_us, v.file_id"
         );
@@ -438,6 +441,7 @@ impl Library {
                 proxy_path: absolute(r.get(13)?),
                 thumb_path: r.get::<_, Option<String>>(14)?.map(absolute),
                 original_in_library: !r.get::<_, bool>(15)?,
+                sync_conf: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -538,10 +542,21 @@ impl Library {
     /// Places a video on its flight's timeline by hand: `offset_us` is the log time at which
     /// the video starts. Videos that follow it move along.
     pub fn set_video_offset(&self, file_id: &str, offset_us: i64) -> Result<VideoRow> {
+        self.place_video(file_id, offset_us, "manual", None)
+    }
+
+    /// Holds a video at `offset_us`, recording what put it there.
+    pub(crate) fn place_video(
+        &self,
+        file_id: &str,
+        offset_us: i64,
+        method: &str,
+        confidence: Option<f64>,
+    ) -> Result<VideoRow> {
         let flight_id = self.flight_of_video(file_id)?;
         self.catalog().connection().execute(
-            "UPDATE videos SET offset_us = ?, sync_method = 'manual' WHERE file_id = ?",
-            params![offset_us, file_id],
+            "UPDATE videos SET offset_us = ?, sync_method = ?, sync_conf = ? WHERE file_id = ?",
+            params![offset_us, method, confidence, file_id],
         )?;
         self.lay_out_videos(&flight_id)?;
         self.video(file_id)?
@@ -576,17 +591,17 @@ impl Library {
         if !at_home {
             match by_clock {
                 Some(start) => conn.execute(
-                    "UPDATE videos SET offset_us = ?, sync_method = 'metadata' WHERE file_id = ?",
+                    "UPDATE videos SET offset_us = ?, sync_method = 'metadata', sync_conf = NULL WHERE file_id = ?",
                     params![start, file_id],
                 )?,
                 None => conn.execute(
-                    "UPDATE videos SET sync_method = 'none' WHERE file_id = ?",
+                    "UPDATE videos SET sync_method = 'none', sync_conf = NULL WHERE file_id = ?",
                     params![file_id],
                 )?,
             };
         } else if offset_us != first_t_us {
             conn.execute(
-                "UPDATE videos SET offset_us = ?, sync_method = 'manual' WHERE file_id = ?",
+                "UPDATE videos SET offset_us = ?, sync_method = 'manual', sync_conf = NULL WHERE file_id = ?",
                 params![first_t_us, file_id],
             )?;
         }
@@ -632,7 +647,7 @@ impl Library {
             )?;
         }
         conn.execute(
-            "UPDATE videos SET sync_method = ? WHERE file_id = ?",
+            "UPDATE videos SET sync_method = ?, sync_conf = NULL WHERE file_id = ?",
             params![method, file_id],
         )?;
         self.lay_out_videos(&flight_id)?;

@@ -16,12 +16,12 @@ use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
     FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions, Library,
-    LibraryInfo, MediaTools, Overview, SeriesData, SeriesInfo, SeriesRequest, TagRow, VehicleRow,
-    VideoRow, prepare_video,
+    LibraryInfo, MediaTools, Overview, SYNC_CONFIDENT, SeriesData, SeriesInfo, SeriesRequest,
+    SyncFound, SyncMethod, TagRow, VehicleRow, VideoRow, find_sync, prepare_video,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct ApiError {
     code: String,
     message: String,
@@ -523,6 +523,95 @@ fn video_attach(
     Ok(job_id)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct SyncProgress {
+    job_id: u64,
+    file_id: String,
+    fraction: f64,
+}
+
+/// How a search for a video's place ended.
+#[derive(Debug, Clone, Serialize)]
+struct SyncDone {
+    job_id: u64,
+    file_id: String,
+    /// What was found, if anything could be compared.
+    found: Option<SyncFound>,
+    /// Whether the video was placed there: only when the result is a confident one.
+    placed: bool,
+    cancelled: bool,
+    error: Option<ApiError>,
+}
+
+/// Starts looking for where a video belongs on its flight, from its sound or its picture
+/// (`method`; both are tried and the surer taken when it is left out), and returns the job's
+/// id. Progress arrives as `sync://progress`, the result as `sync://done`. A confident result
+/// places the video; any other is only reported.
+#[tauri::command]
+fn video_sync(
+    app: AppHandle,
+    state: State<AppState>,
+    file_id: String,
+    method: Option<SyncMethod>,
+) -> Api<u64> {
+    let tools = MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?;
+    let plan = state.with_library(|lib| Ok(lib.plan_sync(&file_id, method)?))?;
+    let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancelToken::new();
+    state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_id, cancel.clone());
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let mut last = -1.0;
+        let mut progress = |fraction: f64| {
+            if fraction - last >= 0.01 || fraction >= 1.0 {
+                last = fraction;
+                let progress = SyncProgress {
+                    job_id,
+                    file_id: file_id.clone(),
+                    fraction,
+                };
+                let _ = app.emit("sync://progress", progress);
+            }
+        };
+        progress(0.0);
+        let mut done = SyncDone {
+            job_id,
+            file_id: file_id.clone(),
+            found: None,
+            placed: false,
+            cancelled: false,
+            error: None,
+        };
+        let found: Api<SyncFound> =
+            find_sync(&plan, &tools, &mut progress, &cancel).map_err(Into::into);
+        match found {
+            Ok(found) => {
+                if found.confidence >= SYNC_CONFIDENT {
+                    match state.with_library(|lib| Ok(lib.commit_sync(&found)?)) {
+                        Ok(_) => done.placed = true,
+                        Err(err) => done.error = Some(err),
+                    }
+                }
+                done.found = Some(found);
+            }
+            Err(err) if err.code == "job.cancelled" => done.cancelled = true,
+            Err(err) => done.error = Some(err),
+        }
+        state
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&job_id);
+        let _ = app.emit("sync://done", done);
+    });
+    Ok(job_id)
+}
+
 /// Places a video on its flight's timeline: `offset_us` is the log time at which it starts.
 #[tauri::command(async)]
 fn video_set_offset(state: State<AppState>, file_id: String, offset_us: i64) -> Api<VideoRow> {
@@ -582,6 +671,7 @@ pub fn run() {
             series_get,
             import_paths,
             video_attach,
+            video_sync,
             video_set_offset,
             video_reset,
             video_move,

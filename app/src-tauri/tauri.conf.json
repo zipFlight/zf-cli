@@ -47,6 +47,23 @@
       "icons/128x128.png",
       "icons/icon.png",
       "icons/icon.ico"
-    ]
+    ],
+    "homepage": "https://zipflight.org",
+    "publisher": "ZipFlight",
+    "copyright": "ZipFlight contributors. AGPL-3.0-or-later.",
+    "longDescription": "Keeps each flight's logs, videos, GPS track and drone configuration together, replays them in sync, and exports video with telemetry over it. For ArduPilot and PX4. Works fully offline.",
+    "linux": {
+      "deb": {
+        "depends": [
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-libav"
+        ],
+        "section": "utils"
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
   }
 }

@@ -62,6 +62,13 @@ npm install
 npm run tauri dev
 ```
 
+Installers (`.deb` and AppImage on Linux) carry their own ffmpeg. Build it once, then bundle:
+
+```bash
+tools/build-ffmpeg.sh           # 10 to 30 minutes; needs git, a C compiler, make, nasm, pkg-config
+cd app && npm run bundle        # writes THIRD-PARTY-NOTICES.md, then target/release/bundle/
+```
+
 ## Documents
 
 | Document | Content |

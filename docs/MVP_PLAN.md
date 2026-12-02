@@ -28,7 +28,7 @@ guesses, not commitments. Total: about 14 weeks.
 | AGPL `LICENSE`, `CONTRIBUTING.md`, `deny.toml` | Done; `cargo deny` not yet run |
 | CI workflow | Written as `ci/github-ci.yml`; move it to `.github/workflows/ci.yml` |
 | Spike 1: video in the Linux webview | Done: [decision 0001](decisions/0001-video-webview.md) |
-| Spike 2: ffmpeg GPL build | Open |
+| Spike 2: ffmpeg GPL build | Done for Linux in M7 (`tools/build-ffmpeg.sh`); Windows open |
 | Spike 3: log parser crates | Done: [decision 0003](decisions/0003-log-parsers.md) |
 | Spike 4: DuckDB over Parquet | Done: [decision 0004](decisions/0004-duckdb-parquet.md) |
 | Spike 5: overlay throughput | Done: [decision 0005](decisions/0005-overlay-rendering.md) |
@@ -125,9 +125,22 @@ guesses, not commitments. Total: about 14 weeks.
 | Encoder: `libx264` unless asked otherwise. With `--hardware` / "Encode on the graphics card", a graphics card's where ffmpeg has one that works (NVENC, VideoToolbox, Quick Sync, VAAPI, tried in that order with a short trial encode); if it fails on the real export the export is made again on the processor, and for a joined export all parts are | Done. Off by default since the first trial on real hardware (1080 by 1920, VAAPI): 2.4 to 3.4 times real time against 3.2 to 4.1 with `libx264`, because decoding and laying the overlay over the picture stay on the processor and the pictures must then be sent to the card. NVENC, Quick Sync and VideoToolbox are untried |
 | Unoptimised builds (`tauri dev`): the crates that work through every sample or pixel are optimised there too (`[profile.dev.package.*]` in `Cargo.toml`); drawing overlay frames was about 5 times slower without | Done; found when an export from the app took twice as long as from the CLI |
 | Layout in the app: which of the six read-outs to show, the place of each (six places), their size (small, standard, large), "Standard layout"; kept between runs | Done; checked in a browser on sample data and with `--layout` on the real clip |
-| MCAP export (`zf mcap <flight> -o out.mcap [--videos] [--no-log]`, "Export as MCAP…" on the flight panel): every logged message as JSON on `/<autopilot>/<TYPE>` in time order, `/gps`, `/tf` and `/log` in Foxglove's schemas, videos as `foxglove.CompressedVideo` when asked, the original log, parameters and components attached. Own writer (`mcap_file.rs`): the `mcap` crate would have rebuilt DuckDB | Done; end-to-end test; flight 67 (524,036 messages, 50.7 MB with the log, about 1 s) read back with the reference Python reader, checksums included (`tools/check_mcap.py`). **Not opened in Foxglove itself** |
+| MCAP export (`zf mcap <flight> -o out.mcap [--videos] [--no-log]`, "Export as MCAP…" on the flight panel): every logged message as JSON on `/<autopilot>/<TYPE>` in time order, `/gps`, `/tf` and `/log` in Foxglove's schemas, videos as `foxglove.CompressedVideo` when asked, the original log, parameters and components attached. Own writer (`mcap_file.rs`): the `mcap` crate would have rebuilt DuckDB | Done; end-to-end test; flight 67 (524,036 messages, 50.7 MB with the log, about 1 s) read back with the reference Python reader, checksums included (`tools/check_mcap.py`). Opened and shown correctly in Foxglove (2026-12-02) |
 | Speed on real 1080p and 4K footage | Open. Only measured so far: the 1024 by 768 clip at about 1 frame a second, which says nothing about speed |
-| Still open in layouts: drawing a layout by dragging on a preview, saving several named ones, widgets beyond the six | Open; after the beta unless asked for |
+| Still open in layouts: drawing a layout by dragging on a preview, saving several named ones, widgets beyond the six | Postponed to the beta (2026-12-02) |
+| An export from the app takes about twice as long as the same from `zf` (44 s of 1080 by 1920: the bar stands still near 70% and again at 99%; from `zf` only briefly at 99%). Not the unoptimised build: that was fixed and changed nothing | Open, postponed (2026-12-02). To look at first: what the two pauses are (the pipe to ffmpeg filling, or the app's process being held up), with times written per stage |
+
+## M7 status (2026-12-02)
+
+| Item | Status |
+|---|---|
+| ffmpeg to ship: `tools/build-ffmpeg.sh` builds `ffmpeg` and `ffprobe` from sources pinned by commit (FFmpeg 7.1.6, x264 stable): GPL, static but for the C library, all of ffmpeg's own decoders, demuxers and filters, only the encoders and formats ZipFlight writes. 23 MB each. This closes spike 2 for Linux | Done; all media and store tests pass against it (built on Ubuntu 24.04, glibc 2.39: build on the oldest system to support). No x265 (nothing here encodes HEVC; decoding it is ffmpeg's own), no zlib (so no PNG), no graphics-card encoders |
+| The app finds them: `ZF_FFMPEG` / `ZF_FFPROBE`, else `zipflight-ffmpeg` / `zipflight-ffprobe` beside the program, else `ffmpeg` / `ffprobe` on the `PATH`. The names carry the prefix because a `.deb` puts them in `/usr/bin` | Done |
+| Bundle: `npm run bundle` in `app/` (notices, then `tauri build` with `tauri.bundle.conf.json`, which adds the two programs, `LICENSE`, `THIRD-PARTY-NOTICES.md`, the GPL text and `FFMPEG-BUILD.txt`). `tauri dev` and plain builds do not need the programs built | `.deb` built in the sandbox: 52 MB, depends on the GStreamer plugins that play H.264. **Not installed or started anywhere yet.** AppImage: linuxdeploy failed in the sandbox, untried elsewhere |
+| Third-party notices: `tools/notices.py` writes `THIRD-PARTY-NOTICES.md` from `Cargo.lock` and the app's JavaScript packages, with the licence texts found in their sources; `--check` fails on a licence `deny.toml` does not allow or a stale file, and runs in CI | Done here (479 crates, 31 JavaScript packages, all allowed). The file itself is to be written on the machine that has the repository's `Cargo.lock` and committed |
+| First-run library setup | Was done in M2: the app asks for a folder and offers `~/ZipFlight` |
+| Windows MSI; sample flight for a first look; diagnostics export; feedback link; contributor agreement text; `cargo deny` run; README brought up to date; asset scope narrowed; trademark check | Open |
+| Beta round and fixes | Open |
 
 ## M0 spikes
 
@@ -226,7 +239,7 @@ Each spike ends with a short written decision in `docs/decisions/`.
 | Repository name | `zipflight`; `ap2mcap` stays as the name of the converter in `tools/` | 2026-11-30 |
 | Domains | `zipflight.eu` and `zipflight.org` registered | 2026-11-30 |
 | App licence | AGPL-3.0-or-later, free desktop app; paid features only in the cloud | 2026-11-29 |
-| ffmpeg | GPL build with x264 and x265, shipped as a sidecar | 2026-11-29 |
+| ffmpeg | GPL build with x264, shipped as a sidecar and built by `tools/build-ffmpeg.sh` from pinned sources. x265 left out: nothing encodes HEVC | 2026-11-29, changed 2026-12-02 |
 
 Still to check for the name: trademark availability.
 

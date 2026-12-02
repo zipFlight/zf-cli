@@ -60,23 +60,40 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Looks for the programs: `ZF_FFMPEG` and `ZF_FFPROBE` when set, else on the `PATH`.
+    /// Looks for the programs: `ZF_FFMPEG` and `ZF_FFPROBE` when set; else the ones that came
+    /// with the app, which lie beside the running program as `zipflight-ffmpeg` and
+    /// `zipflight-ffprobe`; else `ffmpeg` and `ffprobe` on the `PATH`.
     /// Runs each once to make sure it starts.
     pub fn find() -> Result<Self> {
-        let pick = |var: &'static str, name: &'static str| -> Result<PathBuf> {
-            let path = std::env::var_os(var).map_or_else(|| PathBuf::from(name), PathBuf::from);
-            let runs = Command::new(&path)
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        let runs = |path: &Path| {
+            Command::new(path)
                 .arg("-version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
-                .is_ok_and(|s| s.success());
-            if runs {
-                Ok(path)
-            } else {
-                Err(MediaError::ToolMissing(name, var))
+                .is_ok_and(|s| s.success())
+        };
+        let pick = |var: &'static str, name: &'static str| -> Result<PathBuf> {
+            // A path that was asked for is used or reported, never quietly replaced.
+            if let Some(asked) = std::env::var_os(var) {
+                let path = PathBuf::from(asked);
+                return if runs(&path) {
+                    Ok(path)
+                } else {
+                    Err(MediaError::ToolMissing(name, var))
+                };
             }
+            let own = beside
+                .as_ref()
+                .map(|dir| dir.join(format!("zipflight-{name}{}", std::env::consts::EXE_SUFFIX)));
+            own.into_iter()
+                .chain([PathBuf::from(name)])
+                .find(|path| runs(path))
+                .ok_or(MediaError::ToolMissing(name, var))
         };
         Ok(Tools {
             ffmpeg: pick("ZF_FFMPEG", "ffmpeg")?,

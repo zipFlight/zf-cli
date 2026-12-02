@@ -30,6 +30,13 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources
+      # The notices that ship in the installers list every dependency: they must be current.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: app
+      - run: python3 tools/notices.py --check
 
   app:
     name: Desktop app

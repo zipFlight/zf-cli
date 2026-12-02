@@ -501,7 +501,9 @@ from the min/max level file when a bucket is 40 ms or wider), `video_attach` (`f
 `video://progress {job_id, flight_id, done, total, current, fraction}` and `video://done`),
 `video_sync` (`file_id`, `method?` = `audio` | `motion`; returns a job id; events `sync://progress {job_id, file_id, fraction}`
 and `sync://done {job_id, file_id, found?, placed, cancelled, error?}` with `found` = `{method, offset_us, confidence, score}`;
-the video is placed only when `confidence` is at least 0.5), `video_set_offset` (`file_id`, `offset_us`, `drift_ppm?`; with
+the video is placed only when `confidence` is at least 0.5), `video_export` (`file_id`, `options` = `from_s?`, `to_s?`, `privacy`, `units`,
+`max_height`, `layout?`; `path`; returns a job id; events `export://progress {job_id, file_id, fraction}` and
+`export://done {job_id, file_id, exported?, cancelled, error?}`), `video_set_offset` (`file_id`, `offset_us`, `drift_ppm?`; with
 `drift_ppm` it is a two-point lock: a second of video lasts `1 + drift_ppm / 1e6` seconds of flight), `video_reset` (`file_id`; one step back per call, returns the flight's
 videos), `video_move` (`file_id`, `by`; returns the flight's videos), `video_remove`. `videos.sync_method` says what holds a
 video in place: `metadata`, `manual`, or nothing: `none` (starts where the video before it in `seq` ends) or `before` (ends

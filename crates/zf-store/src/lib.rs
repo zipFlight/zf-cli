@@ -6,6 +6,7 @@ pub mod canonical;
 pub mod catalog;
 pub mod dates;
 pub mod error;
+pub mod export;
 mod import;
 pub mod parquet_sink;
 pub mod query;
@@ -22,6 +23,7 @@ pub use catalog::Catalog;
 pub use catalog::param_text;
 pub use dates::{StartSource, parse_user_date};
 pub use error::{Result, StoreError};
+pub use export::{ExportOptions, ExportPlan, Exported, run_export};
 pub use import::{ImportOptions, ImportOutcome};
 pub use query::{
     EventRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, LibraryInfo,
@@ -33,6 +35,7 @@ pub use vehicles::{ConfigRow, ParamDiff, ParamRow, VehicleDetail, VehiclePatch};
 pub use video::{MAX_DRIFT_PPM, PreparedVideo, VideoPlan, VideoRow, prepare_video};
 pub use zf_media::Tools as MediaTools;
 pub use zf_model as model;
+pub use zf_render::{Layout, Units};
 
 const CATALOG_FILE: &str = "catalog.duckdb";
 const LIBRARY_FILE: &str = "library.json";

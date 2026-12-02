@@ -125,6 +125,26 @@ export type VideoDone = {
   failed: { path: string; code: string; message: string }[];
   cancelled: boolean;
 };
+/** What an export of a video with the telemetry over it should be like. */
+export type ExportOptions = {
+  /** The part to export, in seconds of the video; the whole when left out. */
+  from_s?: number;
+  to_s?: number;
+  /** Leave out the take-off point on the map and what the source file says about itself. */
+  privacy?: boolean;
+  units?: "metric" | "metric_kmh" | "imperial";
+  /** Scale down to this height when the video is taller; 0 keeps its size. */
+  max_height?: number;
+};
+export type Exported = { path: string; duration_s: number; width: number; height: number; frames: number };
+export type ExportProgress = { job_id: number; file_id: string; fraction: number };
+export type ExportDone = {
+  job_id: number;
+  file_id: string;
+  exported: Exported | null;
+  cancelled: boolean;
+  error: { code: string; message: string } | null;
+};
 export type SyncMethod = "audio" | "motion";
 export type SyncFound = { file_id: string; method: SyncMethod; offset_us: number; confidence: number; score: number };
 export type SyncProgress = { job_id: number; file_id: string; fraction: number };
@@ -284,6 +304,8 @@ export const api = {
   /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */
   attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number, findPlace: boolean) =>
     call<number>("video_attach", { flightId, paths, link, maxHeight, findPlace }),
+  /** Exports a video with the telemetry drawn over it to `path`. Returns the job. */
+  exportVideo: (fileId: string, options: ExportOptions, path: string) => call<number>("video_export", { fileId, options, path }),
   /** Looks for a video's place from its sound or picture; `null` tries what is possible. Returns the job. */
   syncVideo: (fileId: string, method: SyncMethod | null) => call<number>("video_sync", { fileId, method }),
   /**

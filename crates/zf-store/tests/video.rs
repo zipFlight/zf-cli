@@ -424,3 +424,145 @@ fn several_videos_keep_an_order() {
     let lib = Library::open(&dir.0.join("library")).unwrap();
     assert_eq!(names(&lib), before);
 }
+
+/// One frame of a video as grey values, 160 by 90.
+fn grey_frame(tools: &MediaTools, video: &Path, at_s: f64) -> Vec<u8> {
+    let out = std::process::Command::new(&tools.ffmpeg)
+        .args(["-v", "error", "-ss", &format!("{at_s}"), "-i"])
+        .arg(video)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=160:90,format=gray",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.stdout.len(),
+        160 * 90,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+#[test]
+fn exports_a_video_with_the_telemetry_over_it() {
+    let Some(tools) = tools() else { return };
+    let dir = scratch("export");
+    let (mut lib, flight) = library_with_flight(&dir.0);
+    let cancel = CancelToken::new();
+    let source = dir.0.join("cam.mp4");
+    clip(&tools, &source, None, 0);
+    let video = lib
+        .attach_video(&flight, &source, false, &tools, &mut |_| {}, &cancel)
+        .unwrap();
+
+    // A part of it, scaled down, with what tells of the place left out.
+    let options = zf_store::ExportOptions {
+        from_s: Some(1.0),
+        to_s: Some(3.0),
+        privacy: true,
+        max_height: 120,
+        ..Default::default()
+    };
+    let out = dir.0.join("out.mp4");
+    let mut steps = Vec::new();
+    let done = lib
+        .export_video(
+            &video.file_id,
+            &options,
+            &out,
+            &tools,
+            &mut |f| steps.push(f),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(steps.last(), Some(&1.0));
+    let made = zf_media::probe(&tools, &out).unwrap();
+    assert_eq!((made.width, made.height), (done.width, done.height));
+    assert_eq!(made.height, 120);
+    assert!(
+        made.width.is_multiple_of(2) && (made.duration_s - 2.0).abs() < 0.3,
+        "{made:?}"
+    );
+    assert_eq!(made.has_audio, video.has_audio);
+    assert!(made.creation_time.is_none());
+
+    // The whole of it at its own size: the picture is the source's, with the overlay on it.
+    let whole = dir.0.join("whole.mp4");
+    let done = lib
+        .export_video(
+            &video.file_id,
+            &Default::default(),
+            &whole,
+            &tools,
+            &mut |_| {},
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(
+        (done.width as i32, done.height as i32),
+        (video.width, video.height)
+    );
+    assert!((done.duration_s - video.duration_s).abs() < 0.3);
+    let (before, after) = (
+        grey_frame(&tools, &source, 2.0),
+        grey_frame(&tools, &whole, 2.0),
+    );
+    let changed = |x: std::ops::Range<usize>, y: std::ops::Range<usize>| {
+        let mut n = 0;
+        for py in y {
+            for px in x.clone() {
+                n += usize::from(before[py * 160 + px].abs_diff(after[py * 160 + px]) > 24);
+            }
+        }
+        n
+    };
+    // Panels sit in the corners; the middle of the picture is untouched.
+    assert!(changed(0..160, 0..90) > 150, "{}", changed(0..160, 0..90));
+    assert!(
+        changed(50..110, 25..65) < 30,
+        "{}",
+        changed(50..110, 25..65)
+    );
+
+    // A part too short to be a video, and a video that is gone, are refused.
+    let nothing = zf_store::ExportOptions {
+        from_s: Some(2.0),
+        to_s: Some(2.05),
+        ..Default::default()
+    };
+    assert!(
+        lib.export_video(&video.file_id, &nothing, &out, &tools, &mut |_| {}, &cancel)
+            .is_err()
+    );
+    assert!(
+        lib.export_video(
+            "gone",
+            &Default::default(),
+            &out,
+            &tools,
+            &mut |_| {},
+            &cancel
+        )
+        .is_err()
+    );
+    // Cancelling leaves no half-written file.
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    let partial = dir.0.join("partial.mp4");
+    let result = lib.export_video(
+        &video.file_id,
+        &Default::default(),
+        &partial,
+        &tools,
+        &mut |_| {},
+        &stopped,
+    );
+    assert!(result.is_err() && !partial.exists());
+}

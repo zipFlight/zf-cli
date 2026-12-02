@@ -363,6 +363,16 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       layOut(videos[v.flight_id]);
       return v;
     }
+    case "video_export": {
+      const length = Number((args.options as { to_s?: number }).to_s ?? 35) - Number((args.options as { from_s?: number }).from_s ?? 0);
+      for (let i = 0; i <= 20; i++) {
+        setTimeout(() => {
+          emit("export://progress", { job_id: 4, file_id: args.fileId, fraction: i / 20 });
+          if (i === 20) emit("export://done", { job_id: 4, file_id: args.fileId, exported: { path: args.path, duration_s: length, width: 1920, height: 1080, frames: Math.round(length * 30) }, cancelled: false, error: null });
+        }, 120 * (i + 1));
+      }
+      return 4;
+    }
     case "video_sync": {
       const v = allVideos().find((x) => x.file_id === args.fileId);
       if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };

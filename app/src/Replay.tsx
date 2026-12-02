@@ -7,10 +7,10 @@
 // Outside the video, or without one, a timer moves the clock.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  api, errorText, fileUrl, onEvent, pickVideos,
-  type EventRow, type FlightDetail, type SyncDone, type SyncMethod, type SyncProgress, type VideoDone, type VideoProgress, type VideoRow,
+  api, errorText, fileUrl, onEvent, pickSavePath, pickVideos,
+  type EventRow, type ExportDone, type ExportProgress, type FlightDetail, type SyncDone, type SyncMethod, type SyncProgress, type VideoDone, type VideoProgress, type VideoRow,
 } from "./api";
-import { clock, startText } from "./format";
+import { clock, currentUnits, startText } from "./format";
 import PlotStack from "./PlotStack";
 import ReplayMap from "./ReplayMap";
 
@@ -62,6 +62,11 @@ export default function Replay(props: {
   // A search for a video's place that is running, and how the last one ended.
   const [searching, setSearching] = useState<SyncProgress | null>(null);
   const [searched, setSearched] = useState<SyncDone | null>(null);
+  // Exporting the video with the telemetry over it: the choices while they are being made
+  // (times are seconds of the video), the export while it runs, and what the last one made.
+  const [exportChoice, setExportChoice] = useState<{ part: boolean; from: number; to: number; privacy: boolean; height: number } | null>(null);
+  const [exporting, setExporting] = useState<ExportProgress | null>(null);
+  const [exported, setExported] = useState<string | null>(null);
   const [allEvents, setAllEvents] = useState(false);
   const videoEl = useRef<HTMLVideoElement>(null);
   // What the stage shows when the flight has both a video and a track: one of them, or both
@@ -278,6 +283,15 @@ export default function Replay(props: {
         props.onChanged();
       }),
       onEvent<SyncProgress>("sync://progress", (p) => setSearching((now) => (now && now.file_id === p.file_id ? p : now))),
+      onEvent<ExportProgress>("export://progress", (p) => setExporting((now) => (now && now.file_id === p.file_id ? p : now))),
+      onEvent<ExportDone>("export://done", (done) => {
+        setExporting((now) => (now && now.file_id === done.file_id ? null : now));
+        if (done.error) setFailure(done.error.message);
+        if (done.exported) {
+          const e = done.exported;
+          setExported(`Saved ${e.path}: ${clock(e.duration_s)} of video, ${e.width}×${e.height}.`);
+        }
+      }),
       onEvent<SyncDone>("sync://done", (done) => {
         setSearching((now) => (now && now.file_id === done.file_id ? null : now));
         if (done.cancelled) return;
@@ -390,6 +404,36 @@ export default function Replay(props: {
       .then((job_id) => setSearching((now) => (now ? { ...now, job_id } : now)))
       .catch((err) => {
         setSearching(null);
+        setFailure(errorText(err));
+      });
+  };
+  /** Where the video is at flight time `time`, in seconds of the video, kept inside it. */
+  const inVideo = (time: number) =>
+    Math.max(0, Math.min(video?.duration_s ?? 0, (time - (placing ?? videoStart)) / pace));
+  const startExport = async () => {
+    if (!video || !flight || !exportChoice) return;
+    const choice = exportChoice;
+    if (choice.part && choice.to - choice.from < 0.2) {
+      setFailure("The part to export has no length: its end must come after its start.");
+      return;
+    }
+    const base = (flight.title ?? video.name ?? flight.flight_id).replace(/\.[^.]+$/, "").replace(/[^\w.-]+/g, "_");
+    const path = await pickSavePath(`${base}-telemetry.mp4`);
+    if (!path) return;
+    setFailure(null);
+    setExported(null);
+    setExportChoice(null);
+    setExporting({ job_id: 0, file_id: video.file_id, fraction: 0 });
+    api.exportVideo(video.file_id, {
+      from_s: choice.part ? choice.from : undefined,
+      to_s: choice.part ? choice.to : undefined,
+      privacy: choice.privacy,
+      units: currentUnits(),
+      max_height: choice.height,
+    }, path)
+      .then((job_id) => setExporting((now) => (now ? { ...now, job_id } : now)))
+      .catch((err) => {
+        setExporting(null);
         setFailure(errorText(err));
       });
   };
@@ -506,6 +550,13 @@ export default function Replay(props: {
                 <span>{progress.stage === "compare" ? "Looking for the video's place" : "Making the playback copy"}{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</span>
                 <progress value={progress.fraction} max={1} />
                 <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
+              </div>
+            )}
+            {exporting && (
+              <div className="stage-progress second" role="status">
+                <span>Exporting with telemetry… {Math.round(exporting.fraction * 100)}%</span>
+                <progress value={exporting.fraction} max={1} />
+                <button onClick={() => api.cancelJob(exporting.job_id)} disabled={exporting.job_id === 0}>Cancel</button>
               </div>
             )}
             {searching && !progress && (
@@ -646,10 +697,58 @@ export default function Replay(props: {
                 title="Take back the placement: first to where the video belongs (the camera's time, or right after the video before it), then to the start of the flight">Reset</button>
               <span className="spacer" />
               <span className="muted small">{video.name} · {video.width}×{video.height} · {video.fps.toFixed(1)} fps</span>
+              <button className="link" disabled={exporting !== null}
+                onClick={() => setExportChoice(exportChoice ? null : { part: false, from: 0, to: video.duration_s, privacy: false, height: 0 })}
+                title="Save this video with the flight's telemetry drawn over it: a small map with the track, height, speed, battery, flight mode and events">
+                Export with telemetry…
+              </button>
               <button className="link" onClick={attach} disabled={progress !== null}>Add another…</button>
               <button className="link" onClick={removeVideo}>Detach</button>
             </div>
           )}
+
+          {exportChoice && video && (
+            <div className="export-choice">
+              <div className="row">
+                <strong>Export with telemetry</strong>
+                <label className="check">
+                  <input type="radio" name="export-part" checked={!exportChoice.part} onChange={() => setExportChoice({ ...exportChoice, part: false })} />
+                  The whole video ({clock(video.duration_s)})
+                </label>
+                <label className="check">
+                  <input type="radio" name="export-part" checked={exportChoice.part} onChange={() => setExportChoice({ ...exportChoice, part: true })} />
+                  A part of it
+                </label>
+              </div>
+              {exportChoice.part && (
+                <div className="row">
+                  <span>From <strong>{preciseClock(exportChoice.from)}</strong> to <strong>{preciseClock(exportChoice.to)}</strong> of the video
+                    ({clock(Math.max(0, exportChoice.to - exportChoice.from))})</span>
+                  <button onClick={() => setExportChoice({ ...exportChoice, from: inVideo(t) })} disabled={!covers(t)}
+                    title="Go to where the part should begin, then press this">Start here</button>
+                  <button onClick={() => setExportChoice({ ...exportChoice, to: inVideo(t) })} disabled={!covers(t)}
+                    title="Go to where the part should end, then press this">End here</button>
+                </div>
+              )}
+              <div className="row">
+                <label className="check">Size
+                  <select value={exportChoice.height} onChange={(e) => setExportChoice({ ...exportChoice, height: Number(e.target.value) })}>
+                    <option value={0}>as the original</option>
+                    <option value={1080}>1080 lines at most</option>
+                    <option value={720}>720 lines at most</option>
+                  </select>
+                </label>
+                <label className="check" title="For videos you share: the take-off point is not marked on the map, and what the camera wrote into the file about place, time and itself is left out. The map never shows streets or coordinates, only the shape of the track.">
+                  <input type="checkbox" checked={exportChoice.privacy} onChange={(e) => setExportChoice({ ...exportChoice, privacy: e.target.checked })} />
+                  Leave out what tells where it was filmed
+                </label>
+                <span className="spacer" />
+                <button className="primary" onClick={startExport}>Choose a file and export…</button>
+                <button onClick={() => setExportChoice(null)}>Cancel</button>
+              </div>
+            </div>
+          )}
+          {exported && <p className="muted small">{exported} <button className="link" onClick={() => setExported(null)}>Dismiss</button></p>}
 
           {guess && video && (
             <p className="banner guess">

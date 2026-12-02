@@ -14,6 +14,7 @@ zf-model.workspace = true
 zf-ingest.workspace = true
 zf-media.workspace = true
 zf-sync.workspace = true
+zf-render.workspace = true
 duckdb.workspace = true
 arrow.workspace = true
 parquet.workspace = true

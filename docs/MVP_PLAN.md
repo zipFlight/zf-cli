@@ -110,6 +110,19 @@ guesses, not commitments. Total: about 14 weeks.
 | A config's flights: the flight count in the history opens the library filtered to that config (`FlightFilter.config_id`) | Done |
 | `zf vehicles`, `zf configs <vehicle>`, `zf diff <config> <config>`, `zf export-params <config> [-o file]`, `zf move <flight> <vehicle>`, `zf merge-vehicles <from> <into>` | Done; tried on the real logs |
 
+## M6 status (2026-12-02)
+
+| Item | Status |
+|---|---|
+| `zf-render`: layout preset format (JSON: widgets with an anchor and a size; widgets at one anchor stack) and the six widgets: map with track, flown part, position and heading; height; speed; battery; flight mode; captions for warnings, mode changes and markers. Widgets with nothing logged are left out | Done; 3 tests, and `cargo run -p zf-render --example frame` draws a sample frame |
+| Text: `fontdue` with DejaVu Sans Bold built in (licence in `crates/zf-render/assets/`); `cosmic-text` was not needed | Done |
+| Pipeline: overlay frames as raw RGBA into ffmpeg, laid over the original video (the playback copy when the original is gone), H.264 `veryfast` CRF 20, sound copied, progress and cancel, no half-written file after a cancel or failure | Done; end-to-end test |
+| Options: part of the video, size limit, units, privacy (take-off point not marked; metadata of the source left out) | Done |
+| `zf export <flight> -o out.mp4 [--video n] [--from s] [--to s] [--privacy] [--units …] [--max-height n] [--layout file.json]` | Done; tried on flights 67 and 83 with the real camera clip |
+| App: "Export with telemetry…" on the replay page, with start and end marks, size, privacy, progress and Cancel | Done; checked in a browser on sample data |
+| Hardware encoder where ffmpeg has one; choosing or editing a layout in the app; speed on real 1080p and 4K footage | Open. Only measured so far: the 1024 by 768 clip at about 1 frame a second, which says nothing about speed |
+| MCAP export | Open |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.

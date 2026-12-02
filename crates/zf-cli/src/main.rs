@@ -104,6 +104,38 @@ enum Command {
         #[arg(long)]
         hashes: bool,
     },
+    /// Export a flight's video with the telemetry drawn over it.
+    Export {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Which of the flight's videos, counted from 1 in their order.
+        #[arg(long, default_value_t = 1)]
+        video: usize,
+        /// Export only from this second of the video on.
+        #[arg(long)]
+        from: Option<f64>,
+        /// Export only up to this second of the video.
+        #[arg(long)]
+        to: Option<f64>,
+        /// Leave out what tells where the flight took place: the take-off point on the map,
+        /// and what the source file says about itself.
+        #[arg(long)]
+        privacy: bool,
+        /// Units of the read-outs: metric, metric_kmh or imperial.
+        #[arg(long, default_value = "metric")]
+        units: String,
+        /// Scale the result down to this height when the video is taller.
+        #[arg(long, default_value_t = 0)]
+        max_height: u32,
+        /// A layout file (JSON) instead of the standard layout.
+        #[arg(long)]
+        layout: Option<PathBuf>,
+        /// The file to write.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Flight id, as shown by `zf list`.
+        flight: String,
+    },
     /// List the vehicles of a library.
     Vehicles {
         #[arg(long, env = "ZF_LIBRARY")]
@@ -193,6 +225,45 @@ fn main() -> ExitCode {
         } => report(sync(&library, &method, always, &flight)),
         Command::List { library, json } => report(list(&library, json)),
         Command::Verify { library, hashes } => report(verify(&library, hashes)),
+        Command::Export {
+            library,
+            video,
+            from,
+            to,
+            privacy,
+            units,
+            max_height,
+            layout,
+            output,
+            flight,
+        } => report((|| {
+            let units =
+                serde_json::from_value(serde_json::Value::String(units.clone())).map_err(|_| {
+                    zf_store::StoreError::Invalid(format!(
+                        "unknown units {units}; use metric, metric_kmh or imperial"
+                    ))
+                })?;
+            let layout = match &layout {
+                Some(path) => Some(
+                    serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|err| {
+                        zf_store::StoreError::Invalid(format!(
+                            "{} is not a layout: {err}",
+                            path.display()
+                        ))
+                    })?,
+                ),
+                None => None,
+            };
+            let options = zf_store::ExportOptions {
+                from_s: from,
+                to_s: to,
+                privacy,
+                units,
+                layout,
+                max_height,
+            };
+            export(&library, &flight, video, &options, &output)
+        })()),
         Command::Vehicles { library } => report(vehicles(&library)),
         Command::Configs { library, vehicle } => report(configs(&library, &vehicle)),
         Command::Diff {
@@ -228,6 +299,56 @@ fn report(result: zf_store::Result<bool>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn export(
+    library: &Path,
+    flight: &str,
+    video: usize,
+    options: &zf_store::ExportOptions,
+    output: &Path,
+) -> zf_store::Result<bool> {
+    use std::io::Write;
+    let tools = zf_store::MediaTools::find()?;
+    let lib = Library::open(library)?;
+    let videos = lib.videos(flight)?;
+    let Some(chosen) = video.checked_sub(1).and_then(|i| videos.get(i)) else {
+        return Err(zf_store::StoreError::Invalid(format!(
+            "flight {flight} has {} videos; there is no video {video}",
+            videos.len()
+        )));
+    };
+    let started = std::time::Instant::now();
+    let mut shown = -1i32;
+    let mut progress = |fraction: f64| {
+        let percent = (fraction * 100.0) as i32;
+        if percent != shown {
+            shown = percent;
+            eprint!("\rexporting {percent:3}%");
+            let _ = std::io::stderr().flush();
+        }
+    };
+    let done = lib.export_video(
+        &chosen.file_id,
+        options,
+        output,
+        &tools,
+        &mut progress,
+        &CancelToken::new(),
+    );
+    eprint!("\r\x1b[K");
+    let done = done?;
+    let took = started.elapsed().as_secs_f64();
+    println!(
+        "wrote {}: {:.1} s of video, {} by {}, in {:.1} s ({:.1} times real time)",
+        done.path,
+        done.duration_s,
+        done.width,
+        done.height,
+        took,
+        done.duration_s / took.max(0.001)
+    );
+    Ok(true)
 }
 
 fn vehicles(library: &Path) -> zf_store::Result<bool> {

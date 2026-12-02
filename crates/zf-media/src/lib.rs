@@ -12,7 +12,7 @@
 //! uses the proxy; the original is kept for export.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -592,6 +592,119 @@ pub fn sound_level(
         },
     )?;
     Ok(signal)
+}
+
+/// What to make when a video is exported with a picture laid over it.
+#[derive(Debug, Clone)]
+pub struct OverlayExport {
+    pub source: PathBuf,
+    pub output: PathBuf,
+    /// The part of the source to export, in its own seconds.
+    pub start_s: f64,
+    pub duration_s: f64,
+    /// Size and rate of the result; the overlay pictures have this size.
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    /// Leaves out what the source says about itself (where and when it was filmed, on what).
+    pub strip_metadata: bool,
+}
+
+/// How many overlay pictures an export of this length needs.
+pub fn overlay_frames(duration_s: f64, fps: f64) -> u64 {
+    (duration_s * fps).ceil().max(1.0) as u64
+}
+
+/// Exports a part of a video with an overlay drawn over every frame. `draw` is asked for the
+/// overlay of each output frame in turn (frame `n` is `n / fps` seconds into the part) and
+/// writes it as premultiplied RGBA of the export's size. The picture is encoded as H.264;
+/// sound is carried over as it is. `progress` gets the fraction done.
+pub fn export_with_overlay(
+    tools: &Tools,
+    export: &OverlayExport,
+    draw: &mut dyn FnMut(u64, &mut dyn Write) -> std::io::Result<()>,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<()> {
+    let size = format!("{}x{}", export.width, export.height);
+    let rate = format!("{:.3}", export.fps);
+    let filter = format!(
+        "[1:v]fps={rate},scale={}:{}:flags=bicubic,setsar=1[video];[video][0:v]overlay=alpha=premultiplied:shortest=1[out]",
+        export.width, export.height
+    );
+    let mut command = Command::new(&tools.ffmpeg);
+    command
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+        .args([
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "pipe:0",
+        ])
+        .args(["-ss", &format!("{:.3}", export.start_s.max(0.0))])
+        .args(["-t", &format!("{:.3}", export.duration_s)])
+        .arg("-i")
+        .arg(&export.source)
+        .args(["-filter_complex", &filter, "-map", "[out]", "-map", "1:a?"])
+        .args([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        ])
+        .args(["-c:a", "copy", "-movflags", "+faststart"]);
+    if export.strip_metadata {
+        command.args(["-map_metadata", "-1", "-map_chapters", "-1"]);
+    }
+    let mut child = command
+        .arg(&export.output)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                MediaError::ToolMissing("ffmpeg", "ZF_FFMPEG")
+            } else {
+                MediaError::Io(err)
+            }
+        })?;
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let mut stdin =
+        std::io::BufWriter::with_capacity(1 << 20, child.stdin.take().expect("stdin is piped"));
+    // One picture more than the video should need: the video ends the export, not the overlay.
+    let total = overlay_frames(export.duration_s, export.fps) + 1;
+    let mut cancelled = false;
+    for n in 0..total {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+        // ffmpeg closes its input once the video has ended; that is the normal way out.
+        if draw(n, &mut stdin).is_err() {
+            break;
+        }
+        if n.is_multiple_of(8) {
+            progress((n as f64 / total as f64).min(0.99));
+        }
+    }
+    let _ = stdin.flush();
+    drop(stdin);
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    if cancelled || cancel.is_cancelled() {
+        let _ = std::fs::remove_file(&export.output);
+        return Err(MediaError::Cancelled);
+    }
+    if !status.success() {
+        let _ = std::fs::remove_file(&export.output);
+        return Err(MediaError::Failed {
+            tool: "ffmpeg",
+            message: tail(&errors),
+        });
+    }
+    progress(1.0);
+    Ok(())
 }
 
 #[cfg(test)]

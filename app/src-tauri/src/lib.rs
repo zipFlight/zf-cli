@@ -15,10 +15,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
-    ConfigRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, ImportOptions,
-    Library, LibraryInfo, MediaTools, Overview, ParamDiff, ParamRow, SYNC_CONFIDENT, SeriesData,
-    SeriesInfo, SeriesRequest, SyncFound, SyncMethod, TagRow, VehicleDetail, VehiclePatch,
-    VehicleRow, VideoRow, find_sync, prepare_video,
+    ConfigRow, ExportOptions, Exported, FlightDetail, FlightFilter, FlightPatch, FlightRow,
+    FlightSort, ImportOptions, Library, LibraryInfo, MediaTools, Overview, ParamDiff, ParamRow,
+    SYNC_CONFIDENT, SeriesData, SeriesInfo, SeriesRequest, SyncFound, SyncMethod, TagRow,
+    VehicleDetail, VehiclePatch, VehicleRow, VideoRow, find_sync, prepare_video, run_export,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -781,6 +781,83 @@ fn video_sync(
     Ok(job_id)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ExportProgress {
+    job_id: u64,
+    file_id: String,
+    fraction: f64,
+}
+
+/// How an export ended.
+#[derive(Debug, Clone, Serialize)]
+struct ExportDone {
+    job_id: u64,
+    file_id: String,
+    exported: Option<Exported>,
+    cancelled: bool,
+    error: Option<ApiError>,
+}
+
+/// Starts exporting a video with the flight's telemetry drawn over it to `path`, and returns
+/// the job's id. Progress arrives as `export://progress`, the result as `export://done`. The
+/// library stays usable meanwhile.
+#[tauri::command]
+fn video_export(
+    app: AppHandle,
+    state: State<AppState>,
+    file_id: String,
+    options: ExportOptions,
+    path: String,
+) -> Api<u64> {
+    let tools = MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?;
+    let plan = state.with_library(|lib| Ok(lib.plan_export(&file_id, &options, &tools)?))?;
+    let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancelToken::new();
+    state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_id, cancel.clone());
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let mut last = -1.0;
+        let mut progress = |fraction: f64| {
+            if fraction - last >= 0.005 || fraction >= 1.0 {
+                last = fraction;
+                let progress = ExportProgress {
+                    job_id,
+                    file_id: file_id.clone(),
+                    fraction,
+                };
+                let _ = app.emit("export://progress", progress);
+            }
+        };
+        progress(0.0);
+        let mut done = ExportDone {
+            job_id,
+            file_id: file_id.clone(),
+            exported: None,
+            cancelled: false,
+            error: None,
+        };
+        let result: Api<Exported> =
+            run_export(plan, Path::new(&path), &tools, &mut progress, &cancel).map_err(Into::into);
+        match result {
+            Ok(exported) => done.exported = Some(exported),
+            Err(err) if err.code == "job.cancelled" => done.cancelled = true,
+            Err(err) => done.error = Some(err),
+        }
+        state
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&job_id);
+        let _ = app.emit("export://done", done);
+    });
+    Ok(job_id)
+}
+
 /// Places a video on its flight's timeline: `offset_us` is the log time at which it starts.
 /// With `drift_ppm`, also sets how its clock runs against the log's (a two-point lock): a
 /// second of video lasts `1 + drift_ppm / 1e6` seconds of flight. Without, that is kept.
@@ -866,6 +943,7 @@ pub fn run() {
             import_paths,
             video_attach,
             video_sync,
+            video_export,
             video_set_offset,
             video_reset,
             video_move,

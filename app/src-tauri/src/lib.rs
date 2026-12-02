@@ -222,7 +222,7 @@ fn vehicle_create(state: State<AppState>, name: String) -> Api<String> {
 #[tauri::command(async)]
 fn vehicle_merge(state: State<AppState>, from: String, into: String) -> Api<VehicleDetail> {
     state.with_library(|lib| {
-        lib.catalog().merge_vehicles(&from, &into)?;
+        lib.merge_vehicles(&from, &into)?;
         vehicle_detail(lib, &into)
     })
 }
@@ -230,7 +230,47 @@ fn vehicle_merge(state: State<AppState>, from: String, into: String) -> Api<Vehi
 /// Removes a vehicle that has no flights.
 #[tauri::command(async)]
 fn vehicle_delete(state: State<AppState>, vehicle_id: String) -> Api<()> {
-    state.with_library(|lib| Ok(lib.catalog().delete_vehicle(&vehicle_id)?))
+    state.with_library(|lib| Ok(lib.delete_vehicle(&vehicle_id)?))
+}
+
+/// Copies pictures into the library as photos of a vehicle.
+#[tauri::command(async)]
+fn vehicle_photos_add(
+    state: State<AppState>,
+    vehicle_id: String,
+    paths: Vec<String>,
+) -> Api<VehicleDetail> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    state.with_library(|lib| {
+        lib.add_vehicle_photos(&vehicle_id, &paths)?;
+        vehicle_detail(lib, &vehicle_id)
+    })
+}
+
+/// Removes a photo (given as its path inside the library) and its file.
+#[tauri::command(async)]
+fn vehicle_photo_remove(
+    state: State<AppState>,
+    vehicle_id: String,
+    photo: String,
+) -> Api<VehicleDetail> {
+    state.with_library(|lib| {
+        lib.remove_vehicle_photo(&vehicle_id, &photo)?;
+        vehicle_detail(lib, &vehicle_id)
+    })
+}
+
+/// Makes a photo the one lists show.
+#[tauri::command(async)]
+fn vehicle_photo_cover(
+    state: State<AppState>,
+    vehicle_id: String,
+    photo: String,
+) -> Api<VehicleDetail> {
+    state.with_library(|lib| {
+        lib.set_vehicle_cover(&vehicle_id, &photo)?;
+        vehicle_detail(lib, &vehicle_id)
+    })
 }
 
 /// Reads a parts list (`vehicle_components.json` of ArduPilot Methodic Configurator) from
@@ -808,6 +848,9 @@ pub fn run() {
             vehicle_merge,
             vehicle_delete,
             vehicle_components,
+            vehicle_photos_add,
+            vehicle_photo_remove,
+            vehicle_photo_cover,
             vehicle_configs,
             config_diff,
             config_params,

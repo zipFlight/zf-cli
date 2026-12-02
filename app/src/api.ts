@@ -154,6 +154,8 @@ export type VehicleRow = {
   board: string | null;
   frame: string | null;
   flights: number;
+  /** Its first photo, as a path inside the library. */
+  photo: string | null;
 };
 /** Everything about one vehicle. */
 export type VehicleDetail = {
@@ -171,6 +173,8 @@ export type VehicleDetail = {
   first_flight: string | null;
   last_flight: string | null;
   configs: number;
+  /** Its photos in their order, as paths inside the library; the first is shown in lists. */
+  photos: string[];
 };
 /** One parameter set in a vehicle's history. `changed` counts differences from the one before. */
 export type ConfigRow = {
@@ -188,6 +192,8 @@ export type ParamRow = { name: string; value: number | null };
 export type FlightFilter = {
   text?: string;
   vehicle_id?: string;
+  /** Only flights flown with this parameter set. */
+  config_id?: string;
   date_from?: string;
   date_to?: string;
   flags?: string[];
@@ -253,6 +259,10 @@ export const api = {
   /** Merges `from` into `into`; `from` is gone afterwards. */
   mergeVehicles: (from: string, into: string) => call<VehicleDetail>("vehicle_merge", { from, into }),
   deleteVehicle: (vehicleId: string) => call<void>("vehicle_delete", { vehicleId }),
+  addVehiclePhotos: (vehicleId: string, paths: string[]) => call<VehicleDetail>("vehicle_photos_add", { vehicleId, paths }),
+  removeVehiclePhoto: (vehicleId: string, photo: string) => call<VehicleDetail>("vehicle_photo_remove", { vehicleId, photo }),
+  /** Makes a photo the one lists show. */
+  coverVehiclePhoto: (vehicleId: string, photo: string) => call<VehicleDetail>("vehicle_photo_cover", { vehicleId, photo }),
   /** Reads a parts list from a file into the vehicle; `null` removes the one it has. */
   vehicleComponents: (vehicleId: string, path: string | null) => call<VehicleDetail>("vehicle_components", { vehicleId, path }),
   vehicleConfigs: (vehicleId: string) => call<ConfigRow[]>("vehicle_configs", { vehicleId }),
@@ -310,6 +320,19 @@ export async function pickLogs(folder: boolean): Promise<string[]> {
   return Array.isArray(picked) ? picked : [picked];
 }
 
+/** Lets the user pick pictures. Empty when they cancel. */
+export async function pickImages(): Promise<string[]> {
+  if (!inDesktopApp) return ["/sample/photo.jpg"];
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const extensions = ["jpg", "jpeg", "png", "webp", "gif", "avif"];
+  const picked = await open({
+    multiple: true,
+    filters: [{ name: "Pictures", extensions: [...extensions, ...extensions.map((e) => e.toUpperCase())] }],
+  });
+  if (!picked) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
 /** Lets the user pick one JSON file. Nothing when they cancel. */
 export async function pickJson(): Promise<string | null> {
   if (!inDesktopApp) return "/sample/vehicle_components.json";
@@ -359,7 +382,7 @@ export function useLibraryFileUrl(relative: string | null): string | null {
     setUrl(null);
     if (relative) {
       // Sample data outside the app gives addresses that are usable as they are.
-      const path = relative.startsWith("/") ? relative : `${libraryRoot.replace(/[\\/]+$/, "")}/${relative}`;
+      const path = relative.startsWith("/") || relative.startsWith("data:") ? relative : `${libraryRoot.replace(/[\\/]+$/, "")}/${relative}`;
       fileUrl(path).then((u) => current && setUrl(u));
     }
     return () => {

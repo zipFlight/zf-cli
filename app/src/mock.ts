@@ -80,8 +80,12 @@ function layOut(list: VideoRow[]) {
 
 type MockVehicle = {
   vehicle_id: string; name: string; kind: string | null; board: string | null; board_uid: string | null;
-  frame: string | null; notes: string | null; components: unknown;
+  frame: string | null; notes: string | null; components: unknown; photos?: string[];
 };
+/** A made-up picture: a coloured card with a number. */
+const samplePhoto = (n: number) =>
+  `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="hsl(${(n * 67) % 360} 45% 45%)"/><text x="200" y="165" font-size="60" text-anchor="middle" fill="white" font-family="sans-serif">Photo ${n}</text></svg>`)}`;
+let photoCount = 0;
 let vehicleList: MockVehicle[] = [
   { vehicle_id: "v4c2f8da305a0", name: "MatekH743", kind: "copter", board: "MatekH743", board_uid: "0034002A 3033510B 31333638", frame: "QUAD/X", notes: null, components: null },
   { vehicle_id: "v7551f40f0700", name: "PX4_SITL", kind: "copter", board: "PX4_SITL", board_uid: null, frame: "Quadrotor", notes: null, components: null },
@@ -93,7 +97,7 @@ function vehicleDetail(vehicleId: string) {
   const mine = flightsOf(vehicleId);
   const dated = mine.map((f) => f.start_utc).filter(Boolean).sort() as string[];
   return {
-    ...v, flights: mine.length, flight_s: mine.reduce((s, f) => s + f.duration_s, 0),
+    ...v, photos: v.photos ?? [], flights: mine.length, flight_s: mine.reduce((s, f) => s + f.duration_s, 0),
     first_flight: dated[0] ?? null, last_flight: dated[dated.length - 1] ?? null, configs: mine.length >= 3 ? 3 : Math.min(1, mine.length),
   };
 }
@@ -122,12 +126,22 @@ const notes: Record<string, string> = {
   "53fb9a00e3813afd": "New battery pack, camera on board, no GPS. Same half hour as the flight before.",
 };
 
+/** Which of the made-up configs a flight used: the first two by date, the last one, or the rest. */
+function configOf(f: FlightRow): string {
+  const mine = flights.filter((x) => x.vehicle_id === f.vehicle_id);
+  if (f.vehicle_id !== "v4c2f8da305a0" || mine.length < 3) return `c-${f.vehicle_id}`;
+  const order = [...mine].sort((a, b) => (a.start_utc ?? "z").localeCompare(b.start_utc ?? "z"));
+  const at = order.indexOf(f);
+  return at < 2 ? "c1" : at === order.length - 1 ? "c3" : "c2";
+}
+
 function matches(f: FlightRow, filter: FlightFilter): boolean {
   const words = (filter.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const hay = [f.title, f.location, f.vehicle, notes[f.flight_id], f.flight_id, ...f.tags].join(" ").toLowerCase();
   if (!(filter.tags ?? []).every((t) => f.tags.some((x) => x.toLowerCase() === t.toLowerCase()))) return false;
   if (!words.every((w) => hay.includes(w))) return false;
   if (filter.vehicle_id && f.vehicle_id !== filter.vehicle_id) return false;
+  if (filter.config_id && configOf(f) !== filter.config_id) return false;
   const day = f.start_utc?.slice(0, 10);
   if (filter.date_from && (!day || day < filter.date_from)) return false;
   if (filter.date_to && (!day || day > filter.date_to)) return false;
@@ -227,7 +241,22 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
     case "flights_list":
       return sorted(flights.filter((f) => matches(f, (args.filter ?? {}) as FlightFilter)), (args.sort ?? { by: "start", descending: true }) as FlightSort);
     case "vehicles_list":
-      return vehicleList.map((v) => ({ vehicle_id: v.vehicle_id, name: v.name, kind: v.kind, board: v.board, frame: v.frame, flights: flightsOf(v.vehicle_id).length }));
+      return vehicleList.map((v) => ({ vehicle_id: v.vehicle_id, name: v.name, kind: v.kind, board: v.board, frame: v.frame, flights: flightsOf(v.vehicle_id).length, photo: v.photos?.[0] ?? null }));
+    case "vehicle_photos_add": {
+      const v = vehicleList.find((x) => x.vehicle_id === args.vehicleId)!;
+      v.photos = [...(v.photos ?? []), ...(args.paths as string[]).flatMap(() => [samplePhoto(++photoCount), samplePhoto(++photoCount)])];
+      return vehicleDetail(v.vehicle_id);
+    }
+    case "vehicle_photo_remove": {
+      const v = vehicleList.find((x) => x.vehicle_id === args.vehicleId)!;
+      v.photos = (v.photos ?? []).filter((p) => p !== args.photo);
+      return vehicleDetail(v.vehicle_id);
+    }
+    case "vehicle_photo_cover": {
+      const v = vehicleList.find((x) => x.vehicle_id === args.vehicleId)!;
+      v.photos = [String(args.photo), ...(v.photos ?? []).filter((p) => p !== args.photo)];
+      return vehicleDetail(v.vehicle_id);
+    }
     case "vehicle_get":
       return vehicleDetail(String(args.vehicleId));
     case "vehicle_update": {

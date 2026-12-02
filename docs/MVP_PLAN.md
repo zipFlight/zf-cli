@@ -106,7 +106,9 @@ guesses, not commitments. Total: about 14 weeks.
 | Parts list: import of `vehicle_components.json` (ArduPilot Methodic Configurator), shown one card a part | Done; the layout of the cards is generic, not checked against many real files |
 | Config history per vehicle (configs its flights used, by date), parameters changed from the one before, diff of any two, all parameters of one | Done; on the five real logs it shows three configs with the two failsafe and the two compass changes between them |
 | Export of a config as `.param` (`NAME,value`, values at 32-bit width, without self-adjusting parameters) | Done. Not yet: the QGroundControl `.params` layout for PX4 |
-| Vehicle photos; a config's flights listed from the history; `zf` commands for vehicles | Open |
+| Vehicle photos: copies in `vehicles/<vehicle_id>/` (schema 7, `vehicle_photos`), the first shown in the vehicle list, "Make first", remove, enlarge; they follow a merge | Done; no thumbnails are made, the list shows the photo itself scaled down |
+| A config's flights: the flight count in the history opens the library filtered to that config (`FlightFilter.config_id`) | Done |
+| `zf vehicles`, `zf configs <vehicle>`, `zf diff <config> <config>`, `zf export-params <config> [-o file]`, `zf move <flight> <vehicle>`, `zf merge-vehicles <from> <into>` | Done; tried on the real logs |
 
 ## M0 spikes
 

@@ -490,7 +490,7 @@ Built in M2: `app_info`, `library_open`, `library_info`, `flights_list` (filter 
 `vehicle_id`, `date_from`, `date_to`, `flags`, `tags`, `min_rating`, `bbox` as west, south, east, north; sort `by`, `descending`; no paging
 yet), `vehicles_list`, `vehicle_get`, `vehicle_update` (`patch` = name, kind, frame, notes), `vehicle_create` (`name`),
 `vehicle_merge` (`from`, `into`), `vehicle_delete` (only without flights), `vehicle_components` (`vehicle_id`, `path?`; reads a
-`vehicle_components.json`, or removes the parts list), `vehicle_configs`, `config_diff` (`before`, `after`), `config_params`,
+`vehicle_components.json`, or removes the parts list), `vehicle_photos_add` (`vehicle_id`, `paths[]`), `vehicle_photo_remove` and `vehicle_photo_cover` (`vehicle_id`, `photo` as its path inside the library), `vehicle_configs`, `config_diff` (`before`, `after`), `config_params`,
 `config_export` (`config_id`, `path`), `tags_list`, `flight_get`, `events_list` (`min_severity`), `flight_update` (title,
 notes, location, rating, tags as the complete new set, `vehicle_id` to move the flight to another vehicle), `flight_delete`, `flight_overview` (canonical signals averaged into N
 buckets over the flight, as JSON), `import_paths` (files or folders; options `link`, `date`,

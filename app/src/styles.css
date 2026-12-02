@@ -465,7 +465,7 @@ button.link:disabled { opacity: 0.45; text-decoration: none; cursor: default; }
 .vehicles { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(14rem, 18rem) 1fr; }
 .vehicle-list { border-right: 1px solid var(--line); padding: 0.8rem; overflow: auto; display: flex; flex-direction: column; gap: 0.6rem; }
 .vehicle-list ul { list-style: none; margin: 0; padding: 0; }
-.vehicle-list li button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; border: none; background: none; text-align: left; padding: 0.45rem 0.6rem; border-radius: 6px; }
+.vehicle-list li button { width: 100%; display: flex; flex-direction: row; align-items: center; gap: 0.6rem; border: none; background: none; text-align: left; padding: 0.45rem 0.6rem; border-radius: 6px; }
 .vehicle-list li button:hover { background: var(--hover); }
 .vehicle-list li button.active { background: var(--selected); }
 .vehicle-name { font-weight: 600; overflow-wrap: anywhere; }
@@ -493,3 +493,12 @@ button.risky { border-color: var(--critical); color: var(--critical); }
 .pad { padding: 0.4rem 0.6rem; }
 select.quiet { border: none; background: none; color: inherit; padding: 0 0.2rem; font: inherit; max-width: 14rem; }
 select.quiet:hover, select.quiet:focus { background: var(--hover); }
+
+.vehicle-list li button > span:last-child { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.vehicle-thumb { width: 44px; height: 44px; flex: none; border-radius: 6px; object-fit: cover; background: var(--line); display: block; }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.7rem; margin: 0.4rem 0; }
+.photos figure { margin: 0; }
+.photos img, .photos .photo-empty { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; display: block; background: var(--line); cursor: zoom-in; }
+.photos figcaption { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.84rem; padding: 0.15rem 0.1rem; }
+.lightbox { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.82); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+.lightbox img { max-width: 94vw; max-height: 94vh; object-fit: contain; border-radius: 6px; }

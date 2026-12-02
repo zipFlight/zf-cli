@@ -19,6 +19,7 @@ pub mod video;
 use std::path::{Path, PathBuf};
 
 pub use catalog::Catalog;
+pub use catalog::param_text;
 pub use dates::{StartSource, parse_user_date};
 pub use error::{Result, StoreError};
 pub use import::{ImportOptions, ImportOutcome};

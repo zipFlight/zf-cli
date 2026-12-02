@@ -5,7 +5,7 @@
 //! inside a transaction, which gets in the way of replacing a flight's rows in one go.
 
 /// Version written by this build.
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 /// Every schema step, oldest first. A new library runs them all; an older one runs what it lacks.
 pub const MIGRATIONS: &[(i32, &str)] = &[
@@ -15,7 +15,19 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
     (4, SCHEMA_V4),
     (5, SCHEMA_V5),
     (6, SCHEMA_V6),
+    (7, SCHEMA_V7),
 ];
+
+/// Version 7: photos of vehicles. The files are in `vehicles/<vehicle_id>/`; the first by
+/// `seq` is the one lists show.
+pub const SCHEMA_V7: &str = r#"
+CREATE TABLE vehicle_photos (
+  vehicle_id   VARCHAR NOT NULL,
+  file         VARCHAR NOT NULL,      -- name inside vehicles/<vehicle_id>/
+  seq          INTEGER NOT NULL,
+  PRIMARY KEY (vehicle_id, file)
+);
+"#;
 
 /// Version 6: what the user decides about vehicles is kept. A vehicle merged into another
 /// leaves an alias, so later logs from its flight controller follow it; a flight moved to a

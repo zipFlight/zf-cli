@@ -13,6 +13,9 @@
 use duckdb::params;
 use serde::{Deserialize, Serialize};
 
+use std::path::{Path, PathBuf};
+
+use crate::Library;
 use crate::catalog::{Catalog, is_learned_param, param_text};
 use crate::error::{Result, StoreError};
 use crate::query::VehicleRow;
@@ -37,6 +40,8 @@ pub struct VehicleDetail {
     pub first_flight: Option<String>,
     pub last_flight: Option<String>,
     pub configs: i64,
+    /// Its photos in their order, as paths inside the library; the first is shown in lists.
+    pub photos: Vec<String>,
 }
 
 /// Changes to a vehicle; fields left out stay as they are, empty text clears.
@@ -141,6 +146,7 @@ impl Catalog {
             first_flight: r.get(10)?,
             last_flight: r.get(11)?,
             configs: r.get(12)?,
+            photos: self.vehicle_photos(vehicle_id)?,
         }))
     }
 
@@ -251,6 +257,13 @@ impl Catalog {
                 "UPDATE vehicle_aliases SET vehicle_id = ? WHERE vehicle_id = ?",
                 params![into, from],
             )?;
+            // Its photos follow the ones the other has; the files are moved by the library.
+            conn.execute(
+                "UPDATE vehicle_photos SET vehicle_id = ?,
+                    seq = seq + 1 + (SELECT coalesce(max(seq), -1) FROM vehicle_photos WHERE vehicle_id = ?)
+                 WHERE vehicle_id = ?",
+                params![into, into, from],
+            )?;
             conn.execute(
                 "INSERT OR REPLACE INTO vehicle_aliases (alias_id, vehicle_id) VALUES (?, ?)",
                 params![from, into],
@@ -282,10 +295,25 @@ impl Catalog {
             )));
         }
         self.connection().execute(
+            "DELETE FROM vehicle_photos WHERE vehicle_id = ?",
+            params![vehicle_id],
+        )?;
+        self.connection().execute(
             "DELETE FROM vehicles WHERE vehicle_id = ?",
             params![vehicle_id],
         )?;
         Ok(())
+    }
+
+    /// A vehicle's photos in their order, as paths inside the library.
+    pub fn vehicle_photos(&self, vehicle_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.connection().prepare(
+            "SELECT 'vehicles/' || vehicle_id || '/' || file FROM vehicle_photos
+             WHERE vehicle_id = ? ORDER BY seq, file",
+        )?;
+        Ok(stmt
+            .query_map(params![vehicle_id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// Removes vehicles without flights that are not in `keep`. Used after importing a flight
@@ -438,5 +466,162 @@ impl Catalog {
             .vehicles()?
             .into_iter()
             .find(|v| v.vehicle_id == vehicle_id))
+    }
+}
+
+/// Picture formats a web view shows.
+const PHOTO_TYPES: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "avif"];
+
+/// A file name that is safe inside the library and not taken in `dir`: the given one, or
+/// that with a number added.
+fn free_name(dir: &Path, wanted: &str) -> String {
+    let clean: String = wanted
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "._- ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim_start_matches('.').to_string();
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
+        None => (clean.clone(), String::new()),
+    };
+    let mut name = format!("{stem}{ext}");
+    let mut n = 2;
+    while dir.join(&name).exists() {
+        name = format!("{stem}-{n}{ext}");
+        n += 1;
+    }
+    name
+}
+
+impl Library {
+    fn vehicle_dir(&self, vehicle_id: &str) -> PathBuf {
+        self.root().join("vehicles").join(vehicle_id)
+    }
+
+    /// Copies pictures into the library as photos of a vehicle, after the ones it has.
+    /// Returns the vehicle's photos. If one of the files is not a picture, none is added.
+    pub fn add_vehicle_photos(&self, vehicle_id: &str, paths: &[PathBuf]) -> Result<Vec<String>> {
+        if self.catalog().vehicle(vehicle_id)?.is_none() {
+            return Err(StoreError::Invalid(
+                "this vehicle is no longer in the library".into(),
+            ));
+        }
+        for path in paths {
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if !PHOTO_TYPES.contains(&ext.as_str()) {
+                return Err(StoreError::Invalid(format!(
+                    "{} is not a picture this app can show (jpg, png, webp, gif, avif)",
+                    path.display()
+                )));
+            }
+        }
+        let dir = self.vehicle_dir(vehicle_id);
+        std::fs::create_dir_all(&dir)?;
+        let conn = self.catalog().connection();
+        for path in paths {
+            let wanted = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "photo".into());
+            let name = free_name(&dir, &wanted);
+            std::fs::copy(path, dir.join(&name))?;
+            conn.execute(
+                "INSERT INTO vehicle_photos (vehicle_id, file, seq)
+                 VALUES (?, ?, (SELECT coalesce(max(seq), -1) + 1 FROM vehicle_photos WHERE vehicle_id = ?))",
+                params![vehicle_id, name, vehicle_id],
+            )?;
+        }
+        self.catalog().vehicle_photos(vehicle_id)
+    }
+
+    /// The file name of a photo given as a path inside the library, if it is one of this
+    /// vehicle's.
+    fn photo_file(&self, vehicle_id: &str, photo: &str) -> Result<String> {
+        let file = photo.rsplit('/').next().unwrap_or(photo).to_string();
+        let known: i64 = self.catalog().connection().query_row(
+            "SELECT count(*) FROM vehicle_photos WHERE vehicle_id = ? AND file = ?",
+            params![vehicle_id, file],
+            |r| r.get(0),
+        )?;
+        if known == 0 {
+            return Err(StoreError::Invalid(
+                "this photo is no longer in the library".into(),
+            ));
+        }
+        Ok(file)
+    }
+
+    /// Removes a photo and its file. Returns the vehicle's photos.
+    pub fn remove_vehicle_photo(&self, vehicle_id: &str, photo: &str) -> Result<Vec<String>> {
+        let file = self.photo_file(vehicle_id, photo)?;
+        self.catalog().connection().execute(
+            "DELETE FROM vehicle_photos WHERE vehicle_id = ? AND file = ?",
+            params![vehicle_id, file],
+        )?;
+        let _ = std::fs::remove_file(self.vehicle_dir(vehicle_id).join(&file));
+        self.catalog().vehicle_photos(vehicle_id)
+    }
+
+    /// Makes a photo the first, the one lists show. Returns the vehicle's photos.
+    pub fn set_vehicle_cover(&self, vehicle_id: &str, photo: &str) -> Result<Vec<String>> {
+        let file = self.photo_file(vehicle_id, photo)?;
+        self.catalog().connection().execute(
+            "UPDATE vehicle_photos SET seq = (SELECT min(seq) - 1 FROM vehicle_photos WHERE vehicle_id = ?)
+             WHERE vehicle_id = ? AND file = ?",
+            params![vehicle_id, vehicle_id, file],
+        )?;
+        self.catalog().vehicle_photos(vehicle_id)
+    }
+
+    /// Merges vehicle `from` into `into` (see [`Catalog::merge_vehicles`]) and moves its
+    /// photo files along.
+    pub fn merge_vehicles(&self, from: &str, into: &str) -> Result<()> {
+        let files: Vec<String> = {
+            let mut stmt = self
+                .catalog()
+                .connection()
+                .prepare("SELECT file FROM vehicle_photos WHERE vehicle_id = ?")?;
+            stmt.query_map(params![from], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let (old, new) = (self.vehicle_dir(from), self.vehicle_dir(into));
+        // Names the other vehicle already has are changed first, so that no two rows clash.
+        if !files.is_empty() {
+            std::fs::create_dir_all(&new)?;
+        }
+        for file in &files {
+            let name = free_name(&new, file);
+            if &name != file {
+                std::fs::rename(old.join(file), old.join(&name))?;
+                self.catalog().connection().execute(
+                    "UPDATE vehicle_photos SET file = ? WHERE vehicle_id = ? AND file = ?",
+                    params![name, from, file],
+                )?;
+            }
+        }
+        self.catalog().merge_vehicles(from, into)?;
+        if let Ok(entries) = std::fs::read_dir(&old) {
+            for entry in entries.flatten() {
+                let _ = std::fs::rename(entry.path(), new.join(entry.file_name()));
+            }
+        }
+        let _ = std::fs::remove_dir(&old);
+        Ok(())
+    }
+
+    /// Removes a vehicle that has no flights, with its photos.
+    pub fn delete_vehicle(&self, vehicle_id: &str) -> Result<()> {
+        self.catalog().delete_vehicle(vehicle_id)?;
+        let _ = std::fs::remove_dir_all(self.vehicle_dir(vehicle_id));
+        Ok(())
     }
 }

@@ -104,6 +104,51 @@ enum Command {
         #[arg(long)]
         hashes: bool,
     },
+    /// List the vehicles of a library.
+    Vehicles {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+    },
+    /// List the parameter sets a vehicle flew with, oldest first.
+    Configs {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Vehicle id, as shown by `zf vehicles`.
+        vehicle: String,
+    },
+    /// Show the parameters that differ between two configs.
+    Diff {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Config ids, as shown by `zf configs`.
+        before: String,
+        after: String,
+    },
+    /// Write a config as a parameter file (`NAME,value` lines).
+    ExportParams {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Where to write it; printed when left out.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Config id, as shown by `zf configs`.
+        config: String,
+    },
+    /// Move a flight to another vehicle.
+    Move {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        flight: String,
+        /// Vehicle id, as shown by `zf vehicles`.
+        vehicle: String,
+    },
+    /// Merge one vehicle into another: its flights move over and it disappears.
+    MergeVehicles {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        from: String,
+        into: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -148,6 +193,28 @@ fn main() -> ExitCode {
         } => report(sync(&library, &method, always, &flight)),
         Command::List { library, json } => report(list(&library, json)),
         Command::Verify { library, hashes } => report(verify(&library, hashes)),
+        Command::Vehicles { library } => report(vehicles(&library)),
+        Command::Configs { library, vehicle } => report(configs(&library, &vehicle)),
+        Command::Diff {
+            library,
+            before,
+            after,
+        } => report(diff(&library, &before, &after)),
+        Command::ExportParams {
+            library,
+            output,
+            config,
+        } => report(export_params(&library, &config, output.as_deref())),
+        Command::Move {
+            library,
+            flight,
+            vehicle,
+        } => report(move_flight(&library, &flight, &vehicle)),
+        Command::MergeVehicles {
+            library,
+            from,
+            into,
+        } => report(merge_vehicles(&library, &from, &into)),
     }
 }
 
@@ -161,6 +228,118 @@ fn report(result: zf_store::Result<bool>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn vehicles(library: &Path) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    println!(
+        "{:<13}  {:<24} {:<8} {:<10} {:>7} {:>8} {:>7}",
+        "vehicle", "name", "kind", "frame", "flights", "hours", "configs"
+    );
+    for row in lib.catalog().vehicles()? {
+        let Some(v) = lib.catalog().vehicle(&row.vehicle_id)? else {
+            continue;
+        };
+        println!(
+            "{:<13}  {:<24} {:<8} {:<10} {:>7} {:>8.1} {:>7}",
+            v.vehicle_id,
+            v.name,
+            v.kind.as_deref().unwrap_or("-"),
+            v.frame.as_deref().unwrap_or("-"),
+            v.flights,
+            v.flight_s / 3600.0,
+            v.configs
+        );
+    }
+    Ok(true)
+}
+
+fn configs(library: &Path, vehicle: &str) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    let history = lib.catalog().vehicle_configs(vehicle)?;
+    if history.is_empty() {
+        println!("no flights of vehicle {vehicle}");
+        return Ok(false);
+    }
+    println!(
+        "{:<17}  {:<19}  {:<19} {:>7} {:>6} {:>7}  firmware",
+        "config", "first used (UTC)", "last used (UTC)", "flights", "params", "changed"
+    );
+    for c in history {
+        println!(
+            "{:<17}  {:<19}  {:<19} {:>7} {:>6} {:>7}  {}",
+            c.config_id,
+            c.first_used.as_deref().unwrap_or("-"),
+            c.last_used.as_deref().unwrap_or("-"),
+            c.flights,
+            c.params,
+            c.changed.map_or("-".to_string(), |n| n.to_string()),
+            c.firmware.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(true)
+}
+
+fn diff(library: &Path, before: &str, after: &str) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    for config in [before, after] {
+        if lib.catalog().config_params(config)?.is_empty() {
+            return Err(zf_store::StoreError::Invalid(format!("no config {config}")));
+        }
+    }
+    let changes = lib.catalog().config_diff(before, after)?;
+    let text = |v: Option<f64>| v.map_or("-".to_string(), zf_store::param_text);
+    for d in &changes {
+        println!(
+            "{:<18} {:>14}  ->  {}",
+            d.name,
+            text(d.before),
+            text(d.after)
+        );
+    }
+    println!("{} parameters differ", changes.len());
+    Ok(true)
+}
+
+fn export_params(library: &Path, config: &str, output: Option<&Path>) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    let text = lib.catalog().config_text(config)?;
+    match output {
+        Some(path) => {
+            std::fs::write(path, &text)?;
+            println!(
+                "wrote {} parameters to {}",
+                text.lines().count() - 2,
+                path.display()
+            );
+        }
+        None => print!("{text}"),
+    }
+    Ok(true)
+}
+
+fn move_flight(library: &Path, flight: &str, vehicle: &str) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    let patch = zf_store::FlightPatch {
+        vehicle_id: Some(vehicle.to_string()),
+        ..Default::default()
+    };
+    if !lib.catalog().update_flight(flight, &patch)? {
+        return Err(zf_store::StoreError::Invalid(format!("no flight {flight}")));
+    }
+    println!("flight {flight} now belongs to vehicle {vehicle}");
+    Ok(true)
+}
+
+fn merge_vehicles(library: &Path, from: &str, into: &str) -> zf_store::Result<bool> {
+    let lib = Library::open(library)?;
+    lib.merge_vehicles(from, into)?;
+    let merged = lib.catalog().vehicle(into)?;
+    println!(
+        "merged into {into}; it now has {} flights",
+        merged.map_or(0, |v| v.flights)
+    );
+    Ok(true)
 }
 
 fn import(

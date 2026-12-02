@@ -43,11 +43,11 @@ export default function Library(props: {
   streetMap: boolean;
   proxyHeight: number;
   findOnAttach: boolean;
-  /** Show only this vehicle's flights to begin with. */
-  startVehicle: string | null;
+  /** What to show to begin with, when the library is opened from a vehicle. */
+  startFilter: FlightFilter | null;
   onLibraryChanged: () => void;
 }) {
-  const [filter, setFilter] = useState<FlightFilter>(() => (props.startVehicle ? { vehicle_id: props.startVehicle } : {}));
+  const [filter, setFilter] = useState<FlightFilter>(() => props.startFilter ?? {});
   const [sort, setSort] = useState<FlightSort>({ by: "start", descending: true });
   const [flights, setFlights] = useState<FlightRow[] | null>(null);
   const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
@@ -184,6 +184,12 @@ export default function Library(props: {
             <option value="">All vehicles</option>
             {vehicles.map((v) => <option key={v.vehicle_id} value={v.vehicle_id}>{v.name} ({v.flights})</option>)}
           </select>
+          {filter.config_id && (
+            <button className="chip active" onClick={() => set({ config_id: undefined })}
+              title="Only flights flown with one parameter set, picked on the Vehicles page. Click to show all again.">
+              One parameter set ×
+            </button>
+          )}
           <label>From <input type="date" value={filter.date_from ?? ""} onChange={(e) => set({ date_from: e.target.value })} /></label>
           <label>to <input type="date" value={filter.date_to ?? ""} onChange={(e) => set({ date_to: e.target.value })} /></label>
           {FLAGS.map((flag) => (

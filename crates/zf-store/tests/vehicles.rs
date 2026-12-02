@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use ulog_builder::{Fields, ULog};
 use zf_ingest::CancelToken;
-use zf_store::{FlightPatch, ImportOptions, Library, ParamDiff, VehiclePatch};
+use zf_store::{
+    FlightFilter, FlightPatch, FlightSort, ImportOptions, Library, ParamDiff, VehiclePatch,
+};
 
 struct Scratch(PathBuf);
 
@@ -92,7 +94,7 @@ fn vehicles_configs_and_what_the_user_decides() {
         ("EKF2_AID_MASK", 1.0),
     ];
     let a = import(&mut lib, &dir.0, "a.ulg", flight(QUAD, 0, &base));
-    import(&mut lib, &dir.0, "b.ulg", flight(QUAD, 1, &base));
+    let b = import(&mut lib, &dir.0, "b.ulg", flight(QUAD, 1, &base));
     let c = import(&mut lib, &dir.0, "c.ulg", flight(QUAD, 2, &tuned));
     let d = import(&mut lib, &dir.0, "d.ulg", flight(SPARE, 3, &tuned));
 
@@ -154,6 +156,70 @@ fn vehicles_configs_and_what_the_user_decides() {
     assert!(lines[2].starts_with("MPC_XY_VEL_MAX,12"));
     assert!(!text.contains("COM_FLIGHT_UUID") && text.starts_with("# ZipFlight config"));
     assert!(lib.catalog().config_text("nothing").is_err());
+
+    // The flights of one config can be listed.
+    let with_config = |lib: &Library, config: &str| {
+        let filter = FlightFilter {
+            config_id: Some(config.to_string()),
+            ..Default::default()
+        };
+        let mut ids: Vec<String> = lib
+            .catalog()
+            .query_flights(&filter, FlightSort::default())
+            .unwrap()
+            .into_iter()
+            .map(|f| f.flight_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut first_two = vec![a.clone(), b.clone()];
+    first_two.sort();
+    assert_eq!(with_config(&lib, &history[0].config_id), first_two);
+    // The tuned config was also flown by the other controller.
+    assert_eq!(with_config(&lib, &history[1].config_id).len(), 2);
+
+    // Photos: copied into the library, in order, the first shown in lists.
+    let picture = |name: &str| {
+        let path = dir.0.join(name);
+        std::fs::write(&path, name.as_bytes()).unwrap();
+        path
+    };
+    let photos = lib
+        .add_vehicle_photos(&quad, &[picture("side.jpg"), picture("top view.PNG")])
+        .unwrap();
+    assert_eq!(
+        photos,
+        [
+            format!("vehicles/{quad}/side.jpg"),
+            format!("vehicles/{quad}/top view.PNG")
+        ]
+    );
+    assert!(lib.root().join(&photos[1]).is_file());
+    // The same name again gets a number; something that is no picture adds nothing.
+    let again = lib
+        .add_vehicle_photos(&quad, &[picture("side.jpg")])
+        .unwrap();
+    assert_eq!(again[2], format!("vehicles/{quad}/side-2.jpg"));
+    assert!(
+        lib.add_vehicle_photos(&quad, &[picture("more.jpg"), picture("notes.txt")])
+            .is_err()
+    );
+    assert_eq!(lib.catalog().vehicle_photos(&quad).unwrap().len(), 3);
+    let covered = lib.set_vehicle_cover(&quad, &again[1]).unwrap();
+    assert_eq!(covered[0], again[1]);
+    let listed = lib.catalog().vehicles().unwrap();
+    let row = listed.iter().find(|v| v.vehicle_id == quad).unwrap();
+    assert_eq!(row.photo.as_deref(), Some(covered[0].as_str()));
+    let left = lib.remove_vehicle_photo(&quad, &again[2]).unwrap();
+    assert_eq!(left.len(), 2);
+    assert!(!lib.root().join(&again[2]).exists());
+    assert!(
+        lib.remove_vehicle_photo(&quad, "vehicles/x/none.jpg")
+            .is_err()
+    );
+    lib.add_vehicle_photos(&spare, &[picture("side.jpg")])
+        .unwrap();
 
     // Naming and describing a vehicle.
     let patch = VehiclePatch {
@@ -226,14 +292,24 @@ fn vehicles_configs_and_what_the_user_decides() {
     // A vehicle with flights cannot be removed; an empty one can.
     assert!(lib.catalog().delete_vehicle(&racer).is_err());
     let empty = lib.catalog().create_vehicle("Mistake").unwrap();
-    lib.catalog().delete_vehicle(&empty).unwrap();
+    let its = lib
+        .add_vehicle_photos(&empty, &[picture("oops.jpg")])
+        .unwrap();
+    lib.delete_vehicle(&empty).unwrap();
     assert!(lib.catalog().vehicle(&empty).unwrap().is_none());
+    assert!(!lib.root().join(&its[0]).exists());
 
     // The spare controller turns out to be the same aircraft: merge it in. Its flights come
     // along, and so do later logs from that controller.
     assert!(lib.catalog().merge_vehicles(&quad, &quad).is_err());
-    lib.catalog().merge_vehicles(&spare, &quad).unwrap();
+    lib.merge_vehicles(&spare, &quad).unwrap();
     assert!(lib.catalog().vehicle(&spare).unwrap().is_none());
+    // Its photo came along, after the others, under a name that was free.
+    let photos = lib.catalog().vehicle_photos(&quad).unwrap();
+    assert_eq!(photos.len(), 3);
+    assert_eq!(photos[2], format!("vehicles/{quad}/side-2.jpg"));
+    assert!(photos.iter().all(|p| lib.root().join(p).is_file()));
+    assert!(!lib.root().join("vehicles").join(&spare).exists());
     assert_eq!(of(&lib, &d), quad);
     let merged = lib.catalog().vehicle(&quad).unwrap().unwrap();
     assert_eq!((merged.flights, merged.name.as_str()), (3, "Long ranger"));
@@ -241,7 +317,7 @@ fn vehicles_configs_and_what_the_user_decides() {
     assert_eq!(of(&lib, &e), quad);
     assert_eq!(lib.catalog().vehicles().unwrap().len(), 2);
     // A second merge carries the alias on.
-    lib.catalog().merge_vehicles(&quad, &racer).unwrap();
+    lib.merge_vehicles(&quad, &racer).unwrap();
     let f = import(&mut lib, &dir.0, "f.ulg", flight(SPARE, 5, &base));
     let g = import(&mut lib, &dir.0, "g.ulg", flight(QUAD, 6, &base));
     assert_eq!((of(&lib, &f), of(&lib, &g)), (racer.clone(), racer.clone()));
@@ -250,6 +326,12 @@ fn vehicles_configs_and_what_the_user_decides() {
     // What the merged-in vehicle knew and the other lacked is kept.
     assert_eq!(all.frame.as_deref(), Some("LR4"));
     assert!(all.components.is_some() && all.board_uid.is_some());
+    assert_eq!(all.photos.len(), 3);
+    assert!(
+        all.photos
+            .iter()
+            .all(|p| p.starts_with(&format!("vehicles/{racer}/")) && lib.root().join(p).is_file())
+    );
     // The history runs by date across what were three vehicles.
     let history = lib.catalog().vehicle_configs(&racer).unwrap();
     assert_eq!(

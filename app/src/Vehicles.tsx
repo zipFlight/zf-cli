@@ -3,7 +3,7 @@
 // with over time, with the changes from one to the next.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  api, errorText, pickJson, pickSavePath,
+  api, errorText, pickImages, pickJson, pickSavePath, useLibraryFileUrl,
   type ConfigRow, type ParamDiff, type ParamRow, type VehicleDetail, type VehicleRow,
 } from "./api";
 import { duration } from "./format";
@@ -65,6 +65,13 @@ function Parts(props: { components: unknown }) {
   );
 }
 
+/** A picture from inside the library; nothing until its address is known. */
+function Photo(props: { path: string | null; className?: string; alt: string; onClick?: () => void }) {
+  const url = useLibraryFileUrl(props.path);
+  if (!url) return <span className={`${props.className ?? ""} photo-empty`} aria-hidden="true" />;
+  return <img className={props.className} src={url} alt={props.alt} loading="lazy" onClick={props.onClick} />;
+}
+
 /** The parameters that differ between two configs, or all of one config. */
 function ParamTable(props: {
   title: string;
@@ -118,8 +125,8 @@ function ParamTable(props: {
 }
 
 export default function Vehicles(props: {
-  /** Opens the library showing only this vehicle's flights. */
-  onShowFlights: (vehicleId: string) => void;
+  /** Opens the library showing only this vehicle's flights, or only those with one config. */
+  onShowFlights: (vehicleId: string, configId?: string) => void;
   onChanged: () => void;
 }) {
   const [list, setList] = useState<VehicleRow[] | null>(null);
@@ -158,6 +165,7 @@ export default function Vehicles(props: {
     setConfirming(null);
     setMergeInto("");
     setNote(null);
+    setEnlarged(null);
     if (selected) loadVehicle(selected);
   }, [selected, loadVehicle]);
 
@@ -192,6 +200,16 @@ export default function Vehicles(props: {
     const path = await pickSavePath(`${safe}-config-${number(c.config_id)}-${day(c.first_used)}.param`);
     if (!path) return;
     api.exportConfig(c.config_id, path).then(() => setNote(`Saved ${path}`)).catch(fail);
+  };
+  const [enlarged, setEnlarged] = useState<string | null>(null);
+  const photoAction = (action: Promise<VehicleDetail>) => {
+    setFailure(null);
+    action.then((v) => { setVehicle(v); changed(); }).catch(fail);
+  };
+  const addPhotos = async () => {
+    if (!vehicle) return;
+    const paths = await pickImages();
+    if (paths.length > 0) photoAction(api.addVehiclePhotos(vehicle.vehicle_id, paths));
   };
   const importParts = async () => {
     if (!vehicle) return;
@@ -231,9 +249,12 @@ export default function Vehicles(props: {
           {list.map((v) => (
             <li key={v.vehicle_id}>
               <button className={v.vehicle_id === selected ? "active" : ""} onClick={() => setSelected(v.vehicle_id)}>
-                <span className="vehicle-name">{v.name}</span>
-                <span className="muted small">
-                  {[v.kind, v.frame].filter(Boolean).join(" · ") || "–"} · {v.flights} {v.flights === 1 ? "flight" : "flights"}
+                <Photo path={v.photo} className="vehicle-thumb" alt="" />
+                <span>
+                  <span className="vehicle-name">{v.name}</span>
+                  <span className="muted small">
+                    {[v.kind, v.frame].filter(Boolean).join(" · ") || "–"} · {v.flights} {v.flights === 1 ? "flight" : "flights"}
+                  </span>
                 </span>
               </button>
             </li>
@@ -281,6 +302,31 @@ export default function Vehicles(props: {
             <EditableText multiline value={vehicle.notes} placeholder="Notes: motors, props, battery, what was changed and why"
               onSave={(notes) => save({ notes })} />
 
+            <h3>Photos</h3>
+            {vehicle.photos.length > 0 && (
+              <div className="photos">
+                {vehicle.photos.map((photo, i) => (
+                  <figure key={photo}>
+                    <Photo path={photo} alt={`${vehicle.name}, photo ${i + 1}`} onClick={() => setEnlarged(photo)} />
+                    <figcaption>
+                      {i === 0 ? <span className="muted small">Shown in the list</span>
+                        : <button className="link" onClick={() => photoAction(api.coverVehiclePhoto(vehicle.vehicle_id, photo))}>Make first</button>}
+                      <button className="link" onClick={() => photoAction(api.removeVehiclePhoto(vehicle.vehicle_id, photo))}>Remove</button>
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            )}
+            <div className="row">
+              <button onClick={addPhotos}>Add photos…</button>
+              <span className="muted small">Copies are kept in the library folder.</span>
+            </div>
+            {enlarged && (
+              <div className="lightbox" onClick={() => setEnlarged(null)} role="dialog" aria-label="Photo">
+                <Photo path={enlarged} alt={vehicle.name} />
+              </div>
+            )}
+
             <h3>Parameter history</h3>
             {configs.length === 0 ? (
               <p className="muted">No flights, so no parameters yet.</p>
@@ -297,7 +343,10 @@ export default function Vehicles(props: {
                           aria-label={`Pick config ${i + 1} to compare`} /></td>
                         <td>{i + 1}</td>
                         <td>{period(c)}</td>
-                        <td className="num">{c.flights}</td>
+                        <td className="num">
+                          <button className="link" onClick={() => props.onShowFlights(vehicle.vehicle_id, c.config_id)}
+                            title="Show the flights flown with this config in the library">{c.flights}</button>
+                        </td>
                         <td>{c.firmware ?? "–"}</td>
                         <td className="num"><button className="link" onClick={() => showAll(c)} title="Show all parameters of this config">{c.params}</button></td>
                         <td>

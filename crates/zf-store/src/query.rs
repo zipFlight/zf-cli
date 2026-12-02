@@ -59,6 +59,8 @@ pub struct FlightFilter {
     /// Words to find in the title, notes, location or vehicle name; all must match.
     pub text: Option<String>,
     pub vehicle_id: Option<String>,
+    /// Only flights flown with this parameter set.
+    pub config_id: Option<String>,
     /// First and last day, `YYYY-MM-DD`, both included.
     pub date_from: Option<String>,
     pub date_to: Option<String>,
@@ -107,6 +109,8 @@ pub struct VehicleRow {
     pub board: Option<String>,
     pub frame: Option<String>,
     pub flights: i64,
+    /// Its first photo, as a path inside the library.
+    pub photo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -362,6 +366,10 @@ impl Catalog {
                 args.push(Sql::Double(east));
             }
         }
+        if let Some(config) = filter.config_id.as_deref().filter(|c| !c.is_empty()) {
+            conditions.push("f.config_id = ?".into());
+            args.push(Sql::Text(config.to_string()));
+        }
         if let Some(rating) = filter.min_rating.filter(|r| *r > 0) {
             conditions.push("f.rating >= ?".into());
             args.push(Sql::TinyInt(rating));
@@ -391,7 +399,9 @@ impl Catalog {
 
     pub fn vehicles(&self) -> Result<Vec<VehicleRow>> {
         let mut stmt = self.connection().prepare(
-            "SELECT v.vehicle_id, v.name, v.kind, v.board, v.frame, count(f.flight_id)
+            "SELECT v.vehicle_id, v.name, v.kind, v.board, v.frame, count(f.flight_id),
+                    (SELECT 'vehicles/' || p.vehicle_id || '/' || p.file FROM vehicle_photos p
+                     WHERE p.vehicle_id = v.vehicle_id ORDER BY p.seq, p.file LIMIT 1)
              FROM vehicles v LEFT JOIN flights f USING (vehicle_id)
              GROUP BY ALL ORDER BY 2",
         )?;
@@ -403,6 +413,7 @@ impl Catalog {
                 board: r.get(3)?,
                 frame: r.get(4)?,
                 flights: r.get(5)?,
+                photo: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

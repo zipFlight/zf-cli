@@ -133,6 +133,25 @@ enum Command {
         /// A layout file (JSON) instead of the standard layout.
         #[arg(long)]
         layout: Option<PathBuf>,
+        /// Encode on the processor even where a graphics card could do it.
+        #[arg(long)]
+        software: bool,
+        /// The file to write.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Flight id, as shown by `zf list`.
+        flight: String,
+    },
+    /// Export a flight as an MCAP file, for Foxglove and other tools that read it.
+    Mcap {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// Put the flight's videos in as well (needs ffmpeg; much larger and slower).
+        #[arg(long)]
+        videos: bool,
+        /// Do not attach the original log.
+        #[arg(long)]
+        no_log: bool,
         /// The file to write.
         #[arg(long, short)]
         output: PathBuf,
@@ -238,6 +257,7 @@ fn main() -> ExitCode {
             units,
             max_height,
             layout,
+            software,
             output,
             flight,
         } => report((|| {
@@ -265,6 +285,7 @@ fn main() -> ExitCode {
                 units,
                 layout,
                 max_height,
+                software,
             };
             export(
                 &library,
@@ -274,6 +295,13 @@ fn main() -> ExitCode {
                 &output,
             )
         })()),
+        Command::Mcap {
+            library,
+            videos,
+            no_log,
+            output,
+            flight,
+        } => report(mcap(&library, &flight, videos, !no_log, &output)),
         Command::Vehicles { library } => report(vehicles(&library)),
         Command::Configs { library, vehicle } => report(configs(&library, &vehicle)),
         Command::Diff {
@@ -365,13 +393,57 @@ fn export(
     let done = done?;
     let took = started.elapsed().as_secs_f64();
     println!(
-        "wrote {}: {:.1} s of video, {} by {}, in {:.1} s ({:.1} times real time)",
+        "wrote {}: {:.1} s of video, {} by {}, encoded with {}, in {:.1} s ({:.1} times real time)",
         done.path,
         done.duration_s,
         done.width,
         done.height,
+        done.encoder.codec(),
         took,
         done.duration_s / took.max(0.001)
+    );
+    Ok(true)
+}
+
+fn mcap(
+    library: &Path,
+    flight: &str,
+    videos: bool,
+    original_log: bool,
+    output: &Path,
+) -> zf_store::Result<bool> {
+    use std::io::Write;
+    let lib = Library::open(library)?;
+    let options = zf_store::McapOptions {
+        videos,
+        original_log,
+    };
+    let started = std::time::Instant::now();
+    let mut shown = -1i32;
+    let mut progress = |fraction: f64| {
+        let percent = (fraction * 100.0) as i32;
+        if percent != shown {
+            shown = percent;
+            eprint!("\rwriting {percent:3}%");
+            let _ = std::io::stderr().flush();
+        }
+    };
+    let done = lib.export_mcap(flight, &options, output, &mut progress, &CancelToken::new());
+    eprint!("\r\x1b[K");
+    let done = done?;
+    println!(
+        "wrote {}: {:.1} MB, {} messages on {} channels, {} attachments{}, in {:.1} s",
+        done.path,
+        done.bytes as f64 / 1e6,
+        done.messages,
+        done.channels,
+        done.attachments,
+        if videos {
+            format!(", {} video pictures", done.video_frames)
+        } else {
+            String::new()
+        },
+        started.elapsed().as_secs_f64()
     );
     Ok(true)
 }

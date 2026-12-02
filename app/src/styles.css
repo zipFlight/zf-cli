@@ -506,6 +506,9 @@ select.quiet:hover, select.quiet:focus { background: var(--hover); }
 .stage-progress.second { top: 3.2rem; }
 .export-choice { margin: 0.4rem 0; padding: 0.5rem 0.8rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .export-choice .row { margin: 0.25rem 0; flex-wrap: wrap; }
+.overlay-widgets { gap: 0.4rem 1.1rem; }
+.overlay-widget { display: inline-flex; align-items: center; gap: 0.35rem; }
+.overlay-widget select { padding: 0.1rem 0.3rem; font-size: 0.9em; min-width: 7.6rem; }
 
 .export-progress { display: flex; align-items: center; gap: 0.8rem; }
 .export-progress progress { flex: 1; min-width: 8rem; height: 0.9rem; accent-color: var(--series); }

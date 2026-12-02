@@ -125,6 +125,16 @@ export type VideoDone = {
   failed: { path: string; code: string; message: string }[];
   cancelled: boolean;
 };
+/** What an MCAP export made. */
+export type McapDone = { path: string; bytes: number; messages: number; channels: number; attachments: number; video_frames: number };
+export type McapProgress = { job_id: number; flight_id: string; fraction: number };
+export type McapFinished = {
+  job_id: number;
+  flight_id: string;
+  exported: McapDone | null;
+  cancelled: boolean;
+  error: { code: string; message: string } | null;
+};
 /** What an export of a video with the telemetry over it should be like. */
 export type ExportOptions = {
   /** The part to export, in seconds of the video; the whole when left out. */
@@ -135,8 +145,17 @@ export type ExportOptions = {
   units?: "metric" | "metric_kmh" | "imperial";
   /** Scale down to this height when the video is taller; 0 keeps its size. */
   max_height?: number;
+  /** What is shown and where; the standard layout when left out. */
+  layout?: OverlayLayout;
+  /** Encode on the processor even where a graphics card could do it. */
+  software?: boolean;
 };
-export type Exported = { path: string; duration_s: number; width: number; height: number; frames: number };
+export type WidgetKind = "map" | "altitude" | "speed" | "battery" | "mode" | "captions";
+export type Anchor = "top_left" | "top_center" | "top_right" | "bottom_left" | "bottom_center" | "bottom_right";
+/** Widgets at the same place stack away from the edge in the order they are listed. */
+export type OverlayLayout = { widgets: { kind: WidgetKind; anchor: Anchor; size?: number }[] };
+export type Encoder = "software" | "nvenc" | "qsv" | "vaapi" | "video_toolbox";
+export type Exported = { path: string; duration_s: number; width: number; height: number; frames: number; encoder: Encoder };
 export type ExportProgress = { job_id: number; file_id: string; fraction: number };
 export type ExportDone = {
   job_id: number;
@@ -304,6 +323,12 @@ export const api = {
   /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */
   attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number, findPlace: boolean) =>
     call<number>("video_attach", { flightId, paths, link, maxHeight, findPlace }),
+  /**
+   * Writes a flight as an MCAP file, for Foxglove and other tools: every logged message, the
+   * original log and the parameters, and the videos when asked for. Returns the job.
+   */
+  exportMcap: (flightId: string, options: { videos: boolean; original_log: boolean }, path: string) =>
+    call<number>("flight_export_mcap", { flightId, options, path }),
   /**
    * Exports a video with the telemetry drawn over it to `path`; with `wholeFlight`, all videos
    * of its flight as one file, one after another. Returns the job.

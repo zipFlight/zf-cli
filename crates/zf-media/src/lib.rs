@@ -11,10 +11,12 @@
 //! B-frames, which every webview plays and seeks to the frame (decision 0001). Replay always
 //! uses the proxy; the original is kept for export.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 pub use zf_model::CancelToken;
@@ -641,6 +643,137 @@ pub struct OverlayExport {
     /// Leaves out what the source says about itself (where and when it was filmed, on what).
     pub strip_metadata: bool,
     pub audio: ExportAudio,
+    pub encoder: Encoder,
+}
+
+/// What turns the pictures of an export into H.264.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Encoder {
+    /// libx264, on the processor. Works everywhere ffmpeg has it.
+    #[default]
+    Software,
+    /// NVIDIA graphics cards.
+    Nvenc,
+    /// Intel Quick Sync.
+    Qsv,
+    /// Intel and AMD graphics on Linux.
+    Vaapi,
+    /// Apple hardware.
+    VideoToolbox,
+}
+
+impl Encoder {
+    /// The name ffmpeg knows it by.
+    pub fn codec(self) -> &'static str {
+        match self {
+            Encoder::Software => "libx264",
+            Encoder::Nvenc => "h264_nvenc",
+            Encoder::Qsv => "h264_qsv",
+            Encoder::Vaapi => "h264_vaapi",
+            Encoder::VideoToolbox => "h264_videotoolbox",
+        }
+    }
+
+    /// Options that come before the inputs.
+    fn before_inputs(self) -> &'static [&'static str] {
+        match self {
+            Encoder::Vaapi => &["-vaapi_device", "/dev/dri/renderD128"],
+            _ => &[],
+        }
+    }
+
+    /// What is added to the end of the filter chain: the pictures in the form it takes.
+    fn filter_tail(self) -> &'static str {
+        match self {
+            Encoder::Vaapi => ",format=nv12,hwupload",
+            Encoder::Qsv => ",format=nv12",
+            _ => ",format=yuv420p",
+        }
+    }
+
+    /// Encoder options, for about the same quality from each.
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Encoder::Software => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"],
+            Encoder::Nvenc => &[
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                "21",
+                "-b:v",
+                "0",
+            ],
+            Encoder::Qsv => &["-c:v", "h264_qsv", "-global_quality", "22"],
+            Encoder::Vaapi => &["-c:v", "h264_vaapi", "-qp", "22"],
+            Encoder::VideoToolbox => &["-c:v", "h264_videotoolbox", "-q:v", "60"],
+        }
+    }
+}
+
+/// Picks the encoder for an export: a graphics card's when `hardware` is wanted and one is
+/// shown to work, else the software one. "Works" means a short trial encode succeeds; that
+/// ffmpeg lists an encoder says only that it was built in, not that the machine has the
+/// hardware and drivers for it.
+pub fn pick_encoder(tools: &Tools, hardware: bool) -> Encoder {
+    if !hardware {
+        return Encoder::Software;
+    }
+    // Asked once for each ffmpeg while the program runs: the trials take about half a second.
+    static PICKED: OnceLock<Mutex<HashMap<PathBuf, Encoder>>> = OnceLock::new();
+    let picked = PICKED.get_or_init(Default::default);
+    if let Some(known) = picked
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&tools.ffmpeg).copied())
+    {
+        return known;
+    }
+    let found = try_encoders(tools);
+    if let Ok(mut map) = picked.lock() {
+        map.insert(tools.ffmpeg.clone(), found);
+    }
+    found
+}
+
+fn try_encoders(tools: &Tools) -> Encoder {
+    let listed = Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    [
+        Encoder::Nvenc,
+        Encoder::VideoToolbox,
+        Encoder::Qsv,
+        Encoder::Vaapi,
+    ]
+    .into_iter()
+    .filter(|e| listed.contains(e.codec()))
+    .find(|e| trial_encode(tools, *e))
+    .unwrap_or(Encoder::Software)
+}
+
+/// Encodes a fifth of a second of black with an encoder and says whether that worked.
+fn trial_encode(tools: &Tools, encoder: Encoder) -> bool {
+    let filter = format!("null{}", encoder.filter_tail());
+    Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(encoder.before_inputs())
+        .args(["-f", "lavfi", "-i", "color=black:s=320x240:r=10:d=0.2"])
+        .args(["-vf", &filter])
+        .args(encoder.options())
+        .args(["-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// What an export does about sound.
@@ -680,7 +813,8 @@ pub fn export_with_overlay(
     let filter = format!(
         "[1:v]fps={rate},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,\
          pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[video];\
-         [video][0:v]overlay=alpha=premultiplied:shortest=1[out]"
+         [video][0:v]overlay=alpha=premultiplied:shortest=1{}[out]",
+        export.encoder.filter_tail()
     );
     let length = format!("{:.3}", export.duration_s);
     // For parts to be joined, a source without sound gets silence of the same length.
@@ -689,6 +823,7 @@ pub fn export_with_overlay(
     let mut command = Command::new(&tools.ffmpeg);
     command
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+        .args(export.encoder.before_inputs())
         .args([
             "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate,
         ])
@@ -708,9 +843,8 @@ pub fn export_with_overlay(
     }
     command
         .args(["-filter_complex", &filter, "-map", "[out]"])
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
-        .args(["-pix_fmt", "yuv420p", "-video_track_timescale", "90000"])
-        .args(["-movflags", "+faststart"]);
+        .args(export.encoder.options())
+        .args(["-video_track_timescale", "90000", "-movflags", "+faststart"]);
     match export.audio {
         ExportAudio::Copy => command.args(["-map", "1:a?", "-c:a", "copy"]),
         ExportAudio::Uniform => command
@@ -825,6 +959,160 @@ pub fn join_videos(
         let _ = std::fs::remove_file(output);
     }
     result.map(|_| ())
+}
+
+/// Positions in `data` where an H.264 access unit begins: at each access unit delimiter.
+fn access_units(data: &[u8]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 {
+            let (code, nal) = if data[i + 2] == 1 {
+                (3, data[i + 3])
+            } else if data[i + 2] == 0 && i + 4 < data.len() && data[i + 3] == 1 {
+                (4, data[i + 4])
+            } else {
+                i += 1;
+                continue;
+            };
+            if nal & 0x1f == 9 {
+                starts.push(i);
+            }
+            i += code;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+}
+
+/// What [`h264_frames`] is to make.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameSpec {
+    /// Pictures a second.
+    pub fps: f64,
+    /// Wider videos are scaled down to this; 0 keeps the width.
+    pub max_width: u32,
+    /// How long the video is, for progress.
+    pub duration_s: f64,
+}
+
+/// Encodes a video anew as H.264 pictures that each stand in a stream of their own, the way
+/// message formats such as MCAP carry video: Annex B, no pictures that depend on later ones,
+/// a key picture with its headers every second. `each` gets the pictures in order; picture
+/// `n` belongs `n / fps` seconds into the video. Returns how many there were.
+pub fn h264_frames(
+    tools: &Tools,
+    video: &Path,
+    spec: FrameSpec,
+    each: &mut dyn FnMut(u64, &[u8]) -> Result<()>,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<u64> {
+    let FrameSpec {
+        fps,
+        max_width,
+        duration_s,
+    } = spec;
+    let scale = if max_width > 0 {
+        format!(",scale='min({max_width},iw)':-2")
+    } else {
+        ",scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
+    };
+    let filter = format!("fps={fps:.3}{scale}");
+    let gop = format!("{}", fps.round().max(1.0) as u32);
+    let mut child = Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
+        .arg(video)
+        .args(["-map", "0:v:0", "-an", "-vf", &filter])
+        .args([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+        ])
+        .args([
+            "-bf",
+            "0",
+            "-g",
+            &gop,
+            "-x264-params",
+            "repeat-headers=1:aud=1",
+        ])
+        .args(["-f", "h264", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                MediaError::ToolMissing("ffmpeg", "ZF_FFMPEG")
+            } else {
+                MediaError::Io(err)
+            }
+        })?;
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let expected = (duration_s * fps).max(1.0);
+    let mut pending: Vec<u8> = Vec::with_capacity(1 << 20);
+    let mut block = vec![0u8; 1 << 16];
+    let mut count = 0u64;
+    let mut failed: Option<MediaError> = None;
+    loop {
+        if cancel.is_cancelled() {
+            failed = Some(MediaError::Cancelled);
+            break;
+        }
+        let read = stdout.read(&mut block)?;
+        if read == 0 {
+            break;
+        }
+        // The last bytes before the new ones may be the beginning of a start code.
+        let from = pending.len().saturating_sub(4);
+        pending.extend_from_slice(&block[..read]);
+        let starts: Vec<usize> = access_units(&pending[from..])
+            .into_iter()
+            .map(|at| at + from)
+            .filter(|at| *at > 0)
+            .collect();
+        let mut begin = 0;
+        for start in starts {
+            if let Err(err) = each(count, &pending[begin..start]) {
+                failed = Some(err);
+                break;
+            }
+            count += 1;
+            begin = start;
+        }
+        if failed.is_some() {
+            break;
+        }
+        pending.drain(..begin);
+        progress((count as f64 / expected).min(0.99));
+    }
+    if failed.is_some() {
+        let _ = child.kill();
+    } else if !pending.is_empty() {
+        match each(count, &pending) {
+            Ok(()) => count += 1,
+            Err(err) => failed = Some(err),
+        }
+    }
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    if !status.success() {
+        return Err(MediaError::Failed {
+            tool: "ffmpeg",
+            message: tail(&errors),
+        });
+    }
+    progress(1.0);
+    Ok(count)
 }
 
 #[cfg(test)]

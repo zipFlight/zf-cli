@@ -363,7 +363,17 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       layOut(videos[v.flight_id]);
       return v;
     }
+    case "flight_export_mcap": {
+      for (let i = 0; i <= 10; i++) {
+        setTimeout(() => {
+          emit("mcap://progress", { job_id: 5, flight_id: args.flightId, fraction: i / 10 });
+          if (i === 10) emit("mcap://done", { job_id: 5, flight_id: args.flightId, exported: { path: args.path, bytes: 50.7e6, messages: 524036, channels: 73, attachments: 2, video_frames: 0 }, cancelled: false, error: null });
+        }, 150 * (i + 1));
+      }
+      return 5;
+    }
     case "video_export": {
+      (window as unknown as { zfLastExport?: unknown }).zfLastExport = args.options;
       const own = allVideos().find((x) => x.file_id === args.fileId);
       const length = args.wholeFlight && own
         ? videos[own.flight_id].reduce((sum, v) => sum + v.duration_s, 0)
@@ -371,7 +381,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       for (let i = 0; i <= 20; i++) {
         setTimeout(() => {
           emit("export://progress", { job_id: 4, file_id: args.fileId, fraction: i / 20 });
-          if (i === 20) emit("export://done", { job_id: 4, file_id: args.fileId, exported: { path: args.path, duration_s: length, width: 1920, height: 1080, frames: Math.round(length * 30) }, cancelled: false, error: null });
+          if (i === 20) emit("export://done", { job_id: 4, file_id: args.fileId, exported: { path: args.path, duration_s: length, width: 1920, height: 1080, frames: Math.round(length * 30), encoder: (args.options as { software?: boolean }).software ? "software" : "nvenc" }, cancelled: false, error: null });
         }, 120 * (i + 1));
       }
       return 4;

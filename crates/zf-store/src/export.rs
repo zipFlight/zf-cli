@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use duckdb::params;
 use serde::{Deserialize, Serialize};
 use zf_media::{
-    CancelToken, ExportAudio, OverlayExport, Tools, export_with_overlay, join_videos,
-    overlay_frames,
+    CancelToken, Encoder, ExportAudio, MediaError, OverlayExport, Tools, export_with_overlay,
+    join_videos, overlay_frames, pick_encoder,
 };
 use zf_render::{Caption, FlightData, Layout, Options, Renderer, Units};
 
@@ -35,9 +35,12 @@ pub struct ExportOptions {
     pub layout: Option<Layout>,
     /// The result is scaled down to this height when the video is taller. 0 keeps its size.
     pub max_height: u32,
+    /// Encode on the processor even where a graphics card could do it.
+    pub software: bool,
 }
 
 /// Everything needed to export, read from the library. Made by [`Library::plan_export`].
+#[derive(Clone)]
 pub struct ExportPlan {
     source: PathBuf,
     start_s: f64,
@@ -54,6 +57,7 @@ pub struct ExportPlan {
     options: ExportOptions,
     audio: ExportAudio,
     has_audio: bool,
+    encoder: Encoder,
 }
 
 /// What an export made.
@@ -64,6 +68,8 @@ pub struct Exported {
     pub width: u32,
     pub height: u32,
     pub frames: u64,
+    /// What encoded it.
+    pub encoder: Encoder,
 }
 
 impl ExportPlan {
@@ -74,7 +80,32 @@ impl ExportPlan {
 
 /// The long part: draws the overlay for every frame and has ffmpeg lay it over the video and
 /// encode the result to `output`. `progress` gets the fraction done.
+///
+/// When a graphics card's encoder was planned and fails, the export is done again on the
+/// processor: a trial encode says an encoder works, not that it takes every picture size.
 pub fn run_export(
+    plan: ExportPlan,
+    output: &Path,
+    tools: &Tools,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<Exported> {
+    if plan.encoder == Encoder::Software {
+        return encode(plan, output, tools, progress, cancel);
+    }
+    let again = ExportPlan {
+        encoder: Encoder::Software,
+        ..plan.clone()
+    };
+    match encode(plan, output, tools, progress, cancel) {
+        Err(StoreError::Media(MediaError::Failed { .. })) => {
+            encode(again, output, tools, progress, cancel)
+        }
+        other => other,
+    }
+}
+
+fn encode(
     plan: ExportPlan,
     output: &Path,
     tools: &Tools,
@@ -99,6 +130,7 @@ pub fn run_export(
         fps: plan.fps,
         strip_metadata: plan.options.privacy,
         audio: plan.audio,
+        encoder: plan.encoder,
     };
     let (start_s, fps, video_at_s, pace) = (plan.start_s, plan.fps, plan.video_at_s, plan.pace);
     export_with_overlay(
@@ -117,6 +149,7 @@ pub fn run_export(
         width: export.width,
         height: export.height,
         frames: overlay_frames(export.duration_s, export.fps),
+        encoder: export.encoder,
     })
 }
 
@@ -139,7 +172,16 @@ pub fn run_export_all(
     let work = output.with_file_name(format!(".{name}.parts"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
-    let result = (|| -> Result<Exported> {
+    let hardware = plans.iter().any(|p| p.encoder != Encoder::Software);
+    let software: Vec<ExportPlan> = plans
+        .iter()
+        .filter(|_| hardware)
+        .map(|p| ExportPlan {
+            encoder: Encoder::Software,
+            ..p.clone()
+        })
+        .collect();
+    let mut all = |plans: Vec<ExportPlan>| -> Result<Exported> {
         let mut parts = Vec::with_capacity(plans.len());
         let mut done_s = 0.0;
         let mut made: Option<Exported> = None;
@@ -148,7 +190,7 @@ pub fn run_export_all(
             let length = plan.duration_s;
             // The last hundredth is the joining.
             let mut share = |f: f64| progress(((done_s + f * length) / total * 0.99).min(0.99));
-            let one = run_export(plan, &part, tools, &mut share, cancel)?;
+            let one = encode(plan, &part, tools, &mut share, cancel)?;
             done_s += length;
             made = Some(match made {
                 Some(sum) => Exported {
@@ -166,7 +208,13 @@ pub fn run_export_all(
             path: output.to_string_lossy().into_owned(),
             ..made
         })
-    })();
+    };
+    // Parts can only be joined when one encoder made them all: if the graphics card's fails
+    // on any, all are made again on the processor.
+    let result = match all(plans) {
+        Err(StoreError::Media(MediaError::Failed { .. })) if hardware => all(software),
+        other => other,
+    };
     let _ = std::fs::remove_dir_all(&work);
     progress(1.0);
     result
@@ -303,6 +351,7 @@ impl Library {
             data,
             layout: options.layout.clone().unwrap_or_else(Layout::standard),
             options: options.clone(),
+            encoder: pick_encoder(tools, !options.software),
             audio: ExportAudio::Copy,
             has_audio: info.has_audio,
         })
@@ -332,7 +381,12 @@ impl Library {
         for video in &videos {
             plans.push(self.plan_export(&video.file_id, &whole, tools)?);
         }
-        let (width, height, fps) = (plans[0].width, plans[0].height, plans[0].fps);
+        let (width, height, fps, encoder) = (
+            plans[0].width,
+            plans[0].height,
+            plans[0].fps,
+            plans[0].encoder,
+        );
         // Parts can only be joined when all have sound of one kind, or none has any.
         let audio = if plans.iter().any(|p| p.has_audio) {
             ExportAudio::Uniform
@@ -341,6 +395,7 @@ impl Library {
         };
         for plan in &mut plans {
             (plan.width, plan.height, plan.fps, plan.audio) = (width, height, fps, audio);
+            plan.encoder = encoder;
         }
         Ok(plans)
     }

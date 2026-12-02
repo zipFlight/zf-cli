@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from "react";
-import { api, errorText, type EventRow, type FlightDetail, type Overview, type VehicleRow } from "./api";
+import {
+  api, errorText, onEvent, pickSavePath,
+  type EventRow, type FlightDetail, type McapFinished, type McapProgress, type Overview, type VehicleRow,
+} from "./api";
 import { bytes, clock, distance, duration, fixed, height, lengthIn, speed, speedIn, startText } from "./format";
 import { Badges, EditableText, OverviewPlot, Stars, TagEditor, TrackThumb } from "./widgets";
 
@@ -36,6 +39,28 @@ export default function FlightPanel(props: {
   const [events, setEvents] = useState<EventRow[]>([]);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // Exporting the flight as an MCAP file: the choices, the export while it runs, what it made.
+  const [mcapChoice, setMcapChoice] = useState<{ videos: boolean; log: boolean } | null>(null);
+  const [mcap, setMcap] = useState<McapProgress | null>(null);
+  const [mcapNote, setMcapNote] = useState<string | null>(null);
+  useEffect(() => {
+    const subscriptions = [
+      onEvent<McapProgress>("mcap://progress", (p) => setMcap((now) => (now && now.flight_id === p.flight_id ? p : now))),
+      onEvent<McapFinished>("mcap://done", (done) => {
+        setMcap((now) => (now && now.flight_id === done.flight_id ? null : now));
+        if (done.error) setFailure(done.error.message);
+        if (done.exported) {
+          const e = done.exported;
+          setMcapNote(`Saved ${e.path}: ${(e.bytes / 1e6).toFixed(1)} MB, ${e.messages.toLocaleString()} messages.`);
+        }
+      }),
+    ];
+    return () => subscriptions.forEach((s) => s.then((off) => off()));
+  }, []);
+  useEffect(() => {
+    setMcapChoice(null);
+    setMcapNote(null);
+  }, [flightId]);
   const [allEvents, setAllEvents] = useState(false);
   const [cursor, setCursor] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -71,6 +96,24 @@ export default function FlightPanel(props: {
       props.onChanged();
       props.onClose();
     }).catch((err) => setFailure(errorText(err)));
+
+  const exportMcap = async () => {
+    if (!flight || !mcapChoice) return;
+    const choice = mcapChoice;
+    const base = (flight.title ?? flight.flight_id).replace(/[^\w.-]+/g, "_");
+    const path = await pickSavePath(`${base}.mcap`);
+    if (!path) return;
+    setFailure(null);
+    setMcapNote(null);
+    setMcapChoice(null);
+    setMcap({ job_id: 0, flight_id: flight.flight_id, fraction: 0 });
+    api.exportMcap(flight.flight_id, { videos: choice.videos, original_log: choice.log }, path)
+      .then((job_id) => setMcap((now) => (now ? { ...now, job_id } : now)))
+      .catch((err) => {
+        setMcap(null);
+        setFailure(errorText(err));
+      });
+  };
 
   if (failure && !flight) {
     return (
@@ -112,8 +155,45 @@ export default function FlightPanel(props: {
         </button>
         <Stars value={flight.rating} onChange={(rating) => save({ rating })} />
         <Badges f={flight} />
+        <span className="spacer" />
+        <button className="link" disabled={mcap !== null} onClick={() => setMcapChoice(mcapChoice ? null : { videos: false, log: true })}
+          title="Save this flight as an MCAP file, for Foxglove and other tools that read it">
+          Export as MCAP…
+        </button>
       </div>
       <TagEditor tags={flight.tags} known={props.knownTags} onChange={(tags) => save({ tags })} />
+      {mcapChoice && (
+        <div className="export-choice">
+          <div className="row">
+            <strong>Export as MCAP</strong>
+            <span className="muted small">For Foxglove and other tools that read MCAP: every logged message, the parameters, and position, attitude and events in the forms their panels know.</span>
+          </div>
+          <div className="row">
+            <label className="check">
+              <input type="checkbox" checked={mcapChoice.log} onChange={(e) => setMcapChoice({ ...mcapChoice, log: e.target.checked })} />
+              Attach the original log
+            </label>
+            {flight.videos > 0 && (
+              <label className="check" title="The videos are encoded anew, at most 1280 wide. This takes time and makes the file much larger.">
+                <input type="checkbox" checked={mcapChoice.videos} onChange={(e) => setMcapChoice({ ...mcapChoice, videos: e.target.checked })} />
+                Put the {flight.videos === 1 ? "video" : `${flight.videos} videos`} in
+              </label>
+            )}
+            <span className="spacer" />
+            <button className="primary" onClick={exportMcap}>Choose a file and export…</button>
+            <button onClick={() => setMcapChoice(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {mcap && (
+        <div className="export-choice export-progress" role="status">
+          <strong>Writing MCAP</strong>
+          <progress value={mcap.fraction} max={1} />
+          <span className="percent">{Math.round(mcap.fraction * 100)}%</span>
+          <button onClick={() => api.cancelJob(mcap.job_id)} disabled={mcap.job_id === 0}>Cancel</button>
+        </div>
+      )}
+      {mcapNote && <p className="muted small">{mcapNote} <button className="link" onClick={() => setMcapNote(null)}>Dismiss</button></p>}
       {failure && <p className="error">{failure}</p>}
 
       <dl className="stats">

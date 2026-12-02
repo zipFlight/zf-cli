@@ -15,6 +15,9 @@ zf-ingest.workspace = true
 zf-media.workspace = true
 zf-sync.workspace = true
 zf-render.workspace = true
+zstd = { version = "0.14", default-features = false }
+crc32fast = "1"
+base64 = "0.22"
 duckdb.workspace = true
 arrow.workspace = true
 parquet.workspace = true

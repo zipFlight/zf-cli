@@ -21,6 +21,7 @@ zipflight/
     src/                     # React app: routes/, components/, state/, ipc/
   tools/
     ap2mcap.py               # existing converter, kept as reference and test oracle
+    check_mcap.py            # reads an exported MCAP back with the reference Python reader
     README.md                # converter usage
   tests/
     data/                    # small sample logs and videos
@@ -502,8 +503,10 @@ from the min/max level file when a bucket is 40 ms or wider), `video_attach` (`f
 `video_sync` (`file_id`, `method?` = `audio` | `motion`; returns a job id; events `sync://progress {job_id, file_id, fraction}`
 and `sync://done {job_id, file_id, found?, placed, cancelled, error?}` with `found` = `{method, offset_us, confidence, score}`;
 the video is placed only when `confidence` is at least 0.5), `video_export` (`file_id`, `options` = `from_s?`, `to_s?`, `privacy`, `units`,
-`max_height`, `layout?`; `path`; returns a job id; events `export://progress {job_id, file_id, fraction}` and
-`export://done {job_id, file_id, exported?, cancelled, error?}`), `video_set_offset` (`file_id`, `offset_us`, `drift_ppm?`; with
+`max_height`, `layout?` = `{widgets: [{kind, anchor, size?}]}`, `software?`; `path`, `whole_flight?`; returns a job id; events `export://progress {job_id, file_id, fraction}` and
+`export://done {job_id, file_id, exported?, cancelled, error?}`; `exported.encoder` says what encoded it: `software`, `nvenc`, `qsv`, `vaapi` or `video_toolbox`),
+`flight_export_mcap` (`flight_id`, `options` = `videos`, `original_log`; `path`; returns a job id; events `mcap://progress {job_id, flight_id, fraction}` and
+`mcap://done {job_id, flight_id, exported?, cancelled, error?}` with `exported` = `{path, bytes, messages, channels, attachments, video_frames}`; the CLI has the same as `zf mcap`), `video_set_offset` (`file_id`, `offset_us`, `drift_ppm?`; with
 `drift_ppm` it is a two-point lock: a second of video lasts `1 + drift_ppm / 1e6` seconds of flight), `video_reset` (`file_id`; one step back per call, returns the flight's
 videos), `video_move` (`file_id`, `by`; returns the flight's videos), `video_remove`. `videos.sync_method` says what holds a
 video in place: `metadata`, `manual`, or nothing: `none` (starts where the video before it in `seq` ends) or `before` (ends

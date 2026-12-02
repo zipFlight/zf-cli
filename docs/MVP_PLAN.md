@@ -118,12 +118,15 @@ guesses, not commitments. Total: about 14 weeks.
 | Text: `fontdue` with DejaVu Sans Bold built in (licence in `crates/zf-render/assets/`); `cosmic-text` was not needed | Done |
 | Pipeline: overlay frames as raw RGBA into ffmpeg, laid over the original video (the playback copy when the original is gone), H.264 `veryfast` CRF 20, sound copied, progress and cancel, no half-written file after a cancel or failure | Done; end-to-end test |
 | Options: part of the video, size limit, units, privacy (take-off point not marked; metadata of the source left out) | Done |
-| `zf export <flight> -o out.mp4 [--video n] [--from s] [--to s] [--privacy] [--units …] [--max-height n] [--layout file.json]` | Done; tried on flights 67 and 83 with the real camera clip |
+| `zf export <flight> -o out.mp4 [--video n] [--from s] [--to s] [--privacy] [--units …] [--max-height n] [--layout file.json] [--software]` | Done; tried on flights 67 and 83 with the real camera clip |
 | App: "Export with telemetry…" on the replay page, with start and end marks, size, privacy, progress and Cancel | Done; checked in a browser on sample data |
 | The size a video is shown at (a phone held upright stores its picture turned; pixels need not be square) is what probing reports and what an export keeps; a picture of another shape is fitted in on black, never stretched | Done (found in testing: an upright phone video came out squeezed) |
 | All of a flight's videos as one file (`zf export --all`, "All N videos as one"): parts made alike, then joined without encoding again; sound for all, silence where a video has none | Done; end-to-end test |
-| Hardware encoder where ffmpeg has one; choosing or editing a layout in the app; speed on real 1080p and 4K footage | Open. Only measured so far: the 1024 by 768 clip at about 1 frame a second, which says nothing about speed |
-| MCAP export | Open |
+| Encoder: a graphics card's where ffmpeg has one that works (NVENC, VideoToolbox, Quick Sync, VAAPI, tried in that order with a short trial encode), else `libx264`; if it fails on the real export the export is made again on the processor, and for a joined export all parts are; `--software` / "Do not use the graphics card" turns it off | Done, but **not tried on a machine with a graphics card**: here every trial fails and `libx264` is picked; the fall-back was tried with a stand-in ffmpeg that passes the trial and fails the export |
+| Layout in the app: which of the six read-outs to show, the place of each (six places), their size (small, standard, large), "Standard layout"; kept between runs | Done; checked in a browser on sample data and with `--layout` on the real clip |
+| MCAP export (`zf mcap <flight> -o out.mcap [--videos] [--no-log]`, "Export as MCAP…" on the flight panel): every logged message as JSON on `/<autopilot>/<TYPE>` in time order, `/gps`, `/tf` and `/log` in Foxglove's schemas, videos as `foxglove.CompressedVideo` when asked, the original log, parameters and components attached. Own writer (`mcap_file.rs`): the `mcap` crate would have rebuilt DuckDB | Done; end-to-end test; flight 67 (524,036 messages, 50.7 MB with the log, about 1 s) read back with the reference Python reader, checksums included (`tools/check_mcap.py`). **Not opened in Foxglove itself** |
+| Speed on real 1080p and 4K footage | Open. Only measured so far: the 1024 by 768 clip at about 1 frame a second, which says nothing about speed |
+| Still open in layouts: drawing a layout by dragging on a preview, saving several named ones, widgets beyond the six | Open; after the beta unless asked for |
 
 ## M0 spikes
 

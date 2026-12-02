@@ -8,6 +8,8 @@ pub mod dates;
 pub mod error;
 pub mod export;
 mod import;
+pub mod mcap;
+mod mcap_file;
 pub mod parquet_sink;
 pub mod query;
 pub mod schema;
@@ -25,6 +27,7 @@ pub use dates::{StartSource, parse_user_date};
 pub use error::{Result, StoreError};
 pub use export::{ExportOptions, ExportPlan, Exported, run_export, run_export_all};
 pub use import::{ImportOptions, ImportOutcome};
+pub use mcap::{McapDone, McapOptions, McapPlan, run_mcap};
 pub use query::{
     EventRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, LibraryInfo,
     Overview, SortKey, TagRow, VehicleRow,

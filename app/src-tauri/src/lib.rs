@@ -16,10 +16,10 @@ use zf_ingest::CancelToken;
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
     ConfigRow, ExportOptions, Exported, FlightDetail, FlightFilter, FlightPatch, FlightRow,
-    FlightSort, ImportOptions, Library, LibraryInfo, MediaTools, Overview, ParamDiff, ParamRow,
-    SYNC_CONFIDENT, SeriesData, SeriesInfo, SeriesRequest, SyncFound, SyncMethod, TagRow,
-    VehicleDetail, VehiclePatch, VehicleRow, VideoRow, find_sync, prepare_video, run_export,
-    run_export_all,
+    FlightSort, ImportOptions, Library, LibraryInfo, McapDone, McapOptions, MediaTools, Overview,
+    ParamDiff, ParamRow, SYNC_CONFIDENT, SeriesData, SeriesInfo, SeriesRequest, SyncFound,
+    SyncMethod, TagRow, VehicleDetail, VehiclePatch, VehicleRow, VideoRow, find_sync,
+    prepare_video, run_export, run_export_all, run_mcap,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -783,6 +783,93 @@ fn video_sync(
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct McapProgress {
+    job_id: u64,
+    flight_id: String,
+    fraction: f64,
+}
+
+/// How an MCAP export ended.
+#[derive(Debug, Clone, Serialize)]
+struct McapFinished {
+    job_id: u64,
+    flight_id: String,
+    exported: Option<McapDone>,
+    cancelled: bool,
+    error: Option<ApiError>,
+}
+
+/// Starts writing a flight as an MCAP file to `path` and returns the job's id. Progress
+/// arrives as `mcap://progress`, the result as `mcap://done`.
+#[tauri::command(async)]
+fn flight_export_mcap(
+    app: AppHandle,
+    state: State<AppState>,
+    flight_id: String,
+    options: McapOptions,
+    path: String,
+) -> Api<u64> {
+    // Only videos need ffmpeg.
+    let tools = if options.videos {
+        Some(MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?)
+    } else {
+        None
+    };
+    let plan = state.with_library(|lib| Ok(lib.plan_mcap(&flight_id, &options)?))?;
+    let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancelToken::new();
+    state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_id, cancel.clone());
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let mut last = -1.0;
+        let mut progress = |fraction: f64| {
+            if fraction - last >= 0.005 || fraction >= 1.0 {
+                last = fraction;
+                let progress = McapProgress {
+                    job_id,
+                    flight_id: flight_id.clone(),
+                    fraction,
+                };
+                let _ = app.emit("mcap://progress", progress);
+            }
+        };
+        progress(0.0);
+        let mut done = McapFinished {
+            job_id,
+            flight_id: flight_id.clone(),
+            exported: None,
+            cancelled: false,
+            error: None,
+        };
+        let result: Api<McapDone> = run_mcap(
+            plan,
+            Path::new(&path),
+            tools.as_ref(),
+            &mut progress,
+            &cancel,
+        )
+        .map_err(Into::into);
+        match result {
+            Ok(exported) => done.exported = Some(exported),
+            Err(err) if err.code == "job.cancelled" => done.cancelled = true,
+            Err(err) => done.error = Some(err),
+        }
+        state
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&job_id);
+        let _ = app.emit("mcap://done", done);
+    });
+    Ok(job_id)
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ExportProgress {
     job_id: u64,
     file_id: String,
@@ -964,6 +1051,7 @@ pub fn run() {
             video_attach,
             video_sync,
             video_export,
+            flight_export_mcap,
             video_set_offset,
             video_reset,
             video_move,

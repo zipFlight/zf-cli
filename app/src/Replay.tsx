@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, errorText, fileUrl, onEvent, pickSavePath, pickVideos,
   type EventRow, type ExportDone, type ExportProgress, type FlightDetail, type SyncDone, type SyncMethod, type SyncProgress, type VideoDone, type VideoProgress, type VideoRow,
+  type Anchor, type WidgetKind,
 } from "./api";
 import { clock, currentUnits, startText } from "./format";
 import PlotStack from "./PlotStack";
@@ -32,6 +33,48 @@ function preciseClock(seconds: number): string {
 const TIE_APART_S = 20;
 /** How long a video lasts on the flight's clock. */
 const lengthOf = (v: VideoRow) => v.duration_s * (1 + v.drift_ppm / 1e6);
+
+const OVERLAY_KEY = "zf.exportOverlay";
+const WIDGET_NAMES: Record<WidgetKind, string> = {
+  map: "Map", battery: "Battery", speed: "Speed", altitude: "Altitude", mode: "Mode", captions: "Events",
+};
+const ANCHORS: [Anchor, string][] = [
+  ["top_left", "top left"], ["top_center", "top middle"], ["top_right", "top right"],
+  ["bottom_left", "bottom left"], ["bottom_center", "bottom middle"], ["bottom_right", "bottom right"],
+];
+type OverlayChoice = { widgets: { kind: WidgetKind; anchor: Anchor; on: boolean }[]; size: number; software: boolean };
+/** The same as the layout the export uses when none is given. */
+const standardOverlay = (): OverlayChoice => ({
+  widgets: [
+    { kind: "map", anchor: "bottom_left", on: true },
+    { kind: "battery", anchor: "bottom_right", on: true },
+    { kind: "speed", anchor: "bottom_right", on: true },
+    { kind: "altitude", anchor: "bottom_right", on: true },
+    { kind: "mode", anchor: "top_left", on: true },
+    { kind: "captions", anchor: "bottom_center", on: true },
+  ],
+  size: 1,
+  software: false,
+});
+/** What was chosen last time, as far as it still makes sense; the standard otherwise. */
+function loadOverlay(): OverlayChoice {
+  const standard = standardOverlay();
+  try {
+    const kept = JSON.parse(localStorage.getItem(OVERLAY_KEY) ?? "null") as Partial<OverlayChoice> | null;
+    if (!kept || !Array.isArray(kept.widgets)) return standard;
+    const places = new Set(ANCHORS.map(([value]) => value));
+    return {
+      widgets: standard.widgets.map((w) => {
+        const was = kept.widgets!.find((k) => k && k.kind === w.kind);
+        return was && places.has(was.anchor) ? { kind: w.kind, anchor: was.anchor, on: was.on !== false } : w;
+      }),
+      size: [0.75, 1, 1.35].includes(kept.size as number) ? (kept.size as number) : 1,
+      software: kept.software === true,
+    };
+  } catch {
+    return standard;
+  }
+}
 
 export default function Replay(props: {
   flightId: string;
@@ -65,6 +108,16 @@ export default function Replay(props: {
   // Exporting the video with the telemetry over it: the choices while they are being made
   // (times are seconds of the video), the export while it runs, and what the last one made.
   const [exportChoice, setExportChoice] = useState<{ what: "one" | "part" | "all"; from: number; to: number; privacy: boolean; height: number } | null>(null);
+  // What the overlay shows and where: kept between exports and between runs of the app.
+  const [overlay, setOverlayState] = useState<OverlayChoice>(loadOverlay);
+  const setOverlay = (next: OverlayChoice) => {
+    setOverlayState(next);
+    try {
+      localStorage.setItem(OVERLAY_KEY, JSON.stringify(next));
+    } catch {
+      // Not kept for the next run; nothing else is lost.
+    }
+  };
   const [exporting, setExporting] = useState<ExportProgress | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const [allEvents, setAllEvents] = useState(false);
@@ -289,7 +342,8 @@ export default function Replay(props: {
         if (done.error) setFailure(done.error.message);
         if (done.exported) {
           const e = done.exported;
-          setExported(`Saved ${e.path}: ${clock(e.duration_s)} of video, ${e.width}×${e.height}.`);
+          const by = e.encoder && e.encoder !== "software" ? ", encoded by the graphics card" : "";
+          setExported(`Saved ${e.path}: ${clock(e.duration_s)} of video, ${e.width}×${e.height}${by}.`);
         }
       }),
       onEvent<SyncDone>("sync://done", (done) => {
@@ -418,6 +472,10 @@ export default function Replay(props: {
       setFailure("The part to export has no length: its end must come after its start.");
       return;
     }
+    if (!overlay.widgets.some((w) => w.on)) {
+      setFailure("Nothing is chosen to show over the video: tick at least one of the read-outs.");
+      return;
+    }
     const base = (flight.title ?? video.name ?? flight.flight_id).replace(/\.[^.]+$/, "").replace(/[^\w.-]+/g, "_");
     const path = await pickSavePath(`${choice.what === "all" ? (flight.title ?? flight.flight_id).replace(/[^\w.-]+/g, "_") : base}-telemetry.mp4`);
     if (!path) return;
@@ -431,6 +489,10 @@ export default function Replay(props: {
       privacy: choice.privacy,
       units: currentUnits(),
       max_height: choice.height,
+      layout: {
+        widgets: overlay.widgets.filter((w) => w.on).map((w) => ({ kind: w.kind, anchor: w.anchor, size: overlay.size })),
+      },
+      software: overlay.software,
     }, path, choice.what === "all")
       .then((job_id) => setExporting((now) => (now ? { ...now, job_id } : now)))
       .catch((err) => {
@@ -730,6 +792,36 @@ export default function Replay(props: {
                     title="Go to where the part should end, then press this">End here</button>
                 </div>
               )}
+              <div className="row overlay-widgets">
+                <span>Show</span>
+                {overlay.widgets.map((w, i) => (
+                  <span key={w.kind} className="overlay-widget">
+                    <label className="check">
+                      <input type="checkbox" checked={w.on}
+                        onChange={(e) => setOverlay({ ...overlay, widgets: overlay.widgets.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)) })} />
+                      {WIDGET_NAMES[w.kind]}
+                    </label>
+                    <select value={w.anchor} disabled={!w.on} aria-label={`Where the ${WIDGET_NAMES[w.kind].toLowerCase()} goes`}
+                      onChange={(e) => setOverlay({ ...overlay, widgets: overlay.widgets.map((x, j) => (j === i ? { ...x, anchor: e.target.value as Anchor } : x)) })}>
+                      {ANCHORS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                    </select>
+                  </span>
+                ))}
+              </div>
+              <div className="row">
+                <label className="check">Read-outs
+                  <select value={overlay.size} onChange={(e) => setOverlay({ ...overlay, size: Number(e.target.value) })}>
+                    <option value={0.75}>small</option>
+                    <option value={1}>standard</option>
+                    <option value={1.35}>large</option>
+                  </select>
+                </label>
+                <button className="link" onClick={() => setOverlay(standardOverlay())}>Standard layout</button>
+                <label className="check" title="A graphics card encodes several times faster where there is one that ffmpeg can use; if it cannot, the processor does it anyway. Tick this when a result from the graphics card looks worse than you want.">
+                  <input type="checkbox" checked={overlay.software} onChange={(e) => setOverlay({ ...overlay, software: e.target.checked })} />
+                  Do not use the graphics card
+                </label>
+              </div>
               <div className="row">
                 <label className="check">Size
                   <select value={exportChoice.height} onChange={(e) => setExportChoice({ ...exportChoice, height: Number(e.target.value) })}>

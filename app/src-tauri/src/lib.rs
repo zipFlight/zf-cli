@@ -123,7 +123,7 @@ fn app_info(app: AppHandle) -> AppInfo {
         .map(|home| home.join("ZipFlight"));
     AppInfo {
         name: "ZipFlight",
-        version: env!("CARGO_PKG_VERSION"),
+        version: env!("ZF_VERSION"),
         license: env!("CARGO_PKG_LICENSE"),
         library_path: load_settings(&app).library_path,
         default_library_path: default.map(|p| p.to_string_lossy().into_owned()),

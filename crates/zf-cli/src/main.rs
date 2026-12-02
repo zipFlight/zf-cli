@@ -11,7 +11,7 @@ use zf_model::EventKind;
 use zf_store::{ImportOptions, Library};
 
 #[derive(Parser)]
-#[command(name = "zf", version, about = "ZipFlight command-line tools")]
+#[command(name = "zf", version = env!("ZF_VERSION"), about = "ZipFlight command-line tools")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

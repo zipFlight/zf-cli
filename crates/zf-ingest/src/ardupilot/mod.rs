@@ -802,8 +802,10 @@ fn decode(kind: Kind, b: &[u8]) -> Value {
         Kind::LatLon => Value::Float(f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 1e7),
         Kind::Str(_) => Value::Str(c_string(b)),
         Kind::I16Array => Value::I16Array(
-            b.chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            b.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c))
                 .collect(),
         ),
     }

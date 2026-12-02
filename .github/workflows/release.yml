@@ -9,6 +9,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The version the code is checked with before it is pushed. Stable gains new lints every
+  # six weeks, and with warnings as errors each of them would stop the pipeline. This wins
+  # over rust-toolchain.toml. Raise it on purpose, together with the fixes it asks for.
+  RUSTUP_TOOLCHAIN: "1.97.0"
 
 permissions:
   contents: write
@@ -26,7 +30,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
             nasm pkg-config file \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
@@ -68,7 +72,7 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: release

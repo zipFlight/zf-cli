@@ -43,8 +43,10 @@ fn main() {
     let mut picture = tiny_skia::Pixmap::new(1920, 1080).expect("a valid size");
     for (out, over) in picture
         .data_mut()
-        .chunks_exact_mut(4)
-        .zip(overlay.chunks_exact(4))
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(overlay.as_chunks::<4>().0)
     {
         let keep = 255 - u32::from(over[3]);
         for c in 0..3 {

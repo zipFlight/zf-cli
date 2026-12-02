@@ -18,6 +18,9 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",
     "Unlicense",
+    # The list of root certificates in `webpki-roots`. Only DuckDB's build script uses it;
+    # it is in no installer.
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]

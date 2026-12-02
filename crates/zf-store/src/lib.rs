@@ -23,7 +23,7 @@ pub use catalog::Catalog;
 pub use catalog::param_text;
 pub use dates::{StartSource, parse_user_date};
 pub use error::{Result, StoreError};
-pub use export::{ExportOptions, ExportPlan, Exported, run_export};
+pub use export::{ExportOptions, ExportPlan, Exported, run_export, run_export_all};
 pub use import::{ImportOptions, ImportOutcome};
 pub use query::{
     EventRow, FlightDetail, FlightFilter, FlightPatch, FlightRow, FlightSort, LibraryInfo,

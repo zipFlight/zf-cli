@@ -117,10 +117,20 @@ struct ProbeStream {
     r_frame_rate: Option<String>,
     duration: Option<String>,
     nb_frames: Option<String>,
+    /// `"N:D"`: how much wider than tall one stored pixel is shown.
+    sample_aspect_ratio: Option<String>,
+    #[serde(default)]
+    side_data_list: Vec<ProbeSideData>,
     #[serde(default)]
     disposition: std::collections::HashMap<String, i64>,
     #[serde(default)]
     tags: std::collections::HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct ProbeSideData {
+    /// Degrees the picture is to be turned for showing; phones write this for upright video.
+    rotation: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -184,10 +194,32 @@ fn parse_probe(json: &str, name: &str) -> Result<VideoInfo> {
                 .and_then(|f| f.tags.get("creation_time"))
         })
         .cloned();
+    // The size the picture is shown at, which is what players and ffmpeg's filters see: stored
+    // pixels need not be square, and a phone held upright stores its picture lying on its side
+    // with a note to turn it.
+    let (mut width, mut height) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
+    let pixel_shape = video
+        .sample_aspect_ratio
+        .as_deref()
+        .and_then(|text| text.split_once(':'))
+        .and_then(|(n, d)| Some((n.parse::<f64>().ok()?, d.parse::<f64>().ok()?)))
+        .filter(|(n, d)| *n > 0.0 && *d > 0.0);
+    if let Some((n, d)) = pixel_shape {
+        width = (f64::from(width) * n / d).round() as u32;
+    }
+    let turned = video
+        .side_data_list
+        .iter()
+        .find_map(|side| side.rotation)
+        .or_else(|| video.tags.get("rotate").and_then(|r| r.parse::<f64>().ok()))
+        .unwrap_or(0.0);
+    if (turned.rem_euclid(180.0) - 90.0).abs() < 1.0 {
+        (width, height) = (height, width);
+    }
     Ok(VideoInfo {
         duration_s,
-        width: video.width.unwrap_or(0),
-        height: video.height.unwrap_or(0),
+        width,
+        height,
         fps,
         codec: video.codec_name.clone().unwrap_or_default(),
         has_audio: report.streams.iter().any(|s| is(s, "audio")),
@@ -608,6 +640,20 @@ pub struct OverlayExport {
     pub fps: f64,
     /// Leaves out what the source says about itself (where and when it was filmed, on what).
     pub strip_metadata: bool,
+    pub audio: ExportAudio,
+}
+
+/// What an export does about sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportAudio {
+    /// Carried over as it is, where there is any.
+    #[default]
+    Copy,
+    /// Encoded anew in one common form (AAC, 48 kHz, stereo), with silence where the source
+    /// has no sound: for parts that are to be joined into one file.
+    Uniform,
+    /// Left out.
+    None,
 }
 
 /// How many overlay pictures an export of this length needs.
@@ -628,25 +674,52 @@ pub fn export_with_overlay(
 ) -> Result<()> {
     let size = format!("{}x{}", export.width, export.height);
     let rate = format!("{:.3}", export.fps);
+    // The picture keeps its shape: it is fitted into the export's size and, where the shapes
+    // differ, centred on black.
+    let (w, h) = (export.width, export.height);
     let filter = format!(
-        "[1:v]fps={rate},scale={}:{}:flags=bicubic,setsar=1[video];[video][0:v]overlay=alpha=premultiplied:shortest=1[out]",
-        export.width, export.height
+        "[1:v]fps={rate},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,\
+         pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[video];\
+         [video][0:v]overlay=alpha=premultiplied:shortest=1[out]"
     );
+    let length = format!("{:.3}", export.duration_s);
+    // For parts to be joined, a source without sound gets silence of the same length.
+    let silence = export.audio == ExportAudio::Uniform
+        && !probe(tools, &export.source).is_ok_and(|info| info.has_audio);
     let mut command = Command::new(&tools.ffmpeg);
     command
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         .args([
-            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "pipe:0",
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate,
         ])
-        .args(["-ss", &format!("{:.3}", export.start_s.max(0.0))])
-        .args(["-t", &format!("{:.3}", export.duration_s)])
-        .arg("-i")
-        .arg(&export.source)
-        .args(["-filter_complex", &filter, "-map", "[out]", "-map", "1:a?"])
+        .args(["-i", "pipe:0"])
         .args([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-ss",
+            &format!("{:.3}", export.start_s.max(0.0)),
+            "-t",
+            &length,
         ])
-        .args(["-c:a", "copy", "-movflags", "+faststart"]);
+        .arg("-i")
+        .arg(&export.source);
+    if silence {
+        command
+            .args(["-f", "lavfi", "-t", &length])
+            .args(["-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]);
+    }
+    command
+        .args(["-filter_complex", &filter, "-map", "[out]"])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
+        .args(["-pix_fmt", "yuv420p", "-video_track_timescale", "90000"])
+        .args(["-movflags", "+faststart"]);
+    match export.audio {
+        ExportAudio::Copy => command.args(["-map", "1:a?", "-c:a", "copy"]),
+        ExportAudio::Uniform => command
+            .args(["-map", if silence { "2:a:0" } else { "1:a:0" }])
+            .args([
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-t", &length,
+            ]),
+        ExportAudio::None => command.arg("-an"),
+    };
     if export.strip_metadata {
         command.args(["-map_metadata", "-1", "-map_chapters", "-1"]);
     }
@@ -707,6 +780,53 @@ pub fn export_with_overlay(
     Ok(())
 }
 
+/// Joins exported parts, made alike (same size, rate and encoders), into one file without
+/// encoding again. The parts are played one after another in the order given.
+pub fn join_videos(
+    tools: &Tools,
+    parts: &[PathBuf],
+    output: &Path,
+    strip_metadata: bool,
+) -> Result<()> {
+    let list = output.with_extension("parts.txt");
+    let lines: String = parts
+        .iter()
+        .map(|part| format!("file '{}'\n", part.to_string_lossy().replace('\'', "'\\''")))
+        .collect();
+    std::fs::write(&list, lines)?;
+    let mut args: Vec<&OsStr> = [
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+    ]
+    .iter()
+    .map(OsStr::new)
+    .collect();
+    args.push(list.as_os_str());
+    args.extend(
+        ["-c", "copy", "-movflags", "+faststart"]
+            .iter()
+            .map(OsStr::new),
+    );
+    if strip_metadata {
+        args.extend(["-map_metadata", "-1"].iter().map(OsStr::new));
+    }
+    args.push(output.as_os_str());
+    let result = run(&tools.ffmpeg, "ffmpeg", "ZF_FFMPEG", &args);
+    let _ = std::fs::remove_file(&list);
+    if result.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    result.map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,6 +859,29 @@ mod tests {
             info.creation_time.as_deref(),
             Some("2026-11-29T12:59:27.000000Z")
         );
+    }
+
+    /// A phone held upright stores its picture on its side with a note to turn it; some files
+    /// have pixels that are not square. Either way the size reported is the size shown.
+    #[test]
+    fn reports_the_size_a_picture_is_shown_at() {
+        let phone = r#"{"streams":[{"codec_type":"video","codec_name":"hevc","width":1920,"height":1080,
+            "avg_frame_rate":"30/1","duration":"10.0","sample_aspect_ratio":"1:1",
+            "side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]}],"format":{"duration":"10.0"}}"#;
+        let info = parse_probe(phone, "phone.mp4").unwrap();
+        assert_eq!((info.width, info.height), (1080, 1920));
+        let older = r#"{"streams":[{"codec_type":"video","width":1280,"height":720,"avg_frame_rate":"30/1",
+            "tags":{"rotate":"270"}}],"format":{"duration":"10.0"}}"#;
+        let info = parse_probe(older, "old.mov").unwrap();
+        assert_eq!((info.width, info.height), (720, 1280));
+        let upside_down = r#"{"streams":[{"codec_type":"video","width":1280,"height":720,"avg_frame_rate":"30/1",
+            "side_data_list":[{"rotation":180}]}],"format":{"duration":"10.0"}}"#;
+        let info = parse_probe(upside_down, "flip.mp4").unwrap();
+        assert_eq!((info.width, info.height), (1280, 720));
+        let wide_pixels = r#"{"streams":[{"codec_type":"video","width":1440,"height":1080,"avg_frame_rate":"25/1",
+            "sample_aspect_ratio":"4:3"}],"format":{"duration":"10.0"}}"#;
+        let info = parse_probe(wide_pixels, "hdv.mts").unwrap();
+        assert_eq!((info.width, info.height), (1920, 1080));
     }
 
     #[test]

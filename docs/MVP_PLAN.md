@@ -120,6 +120,8 @@ guesses, not commitments. Total: about 14 weeks.
 | Options: part of the video, size limit, units, privacy (take-off point not marked; metadata of the source left out) | Done |
 | `zf export <flight> -o out.mp4 [--video n] [--from s] [--to s] [--privacy] [--units …] [--max-height n] [--layout file.json]` | Done; tried on flights 67 and 83 with the real camera clip |
 | App: "Export with telemetry…" on the replay page, with start and end marks, size, privacy, progress and Cancel | Done; checked in a browser on sample data |
+| The size a video is shown at (a phone held upright stores its picture turned; pixels need not be square) is what probing reports and what an export keeps; a picture of another shape is fitted in on black, never stretched | Done (found in testing: an upright phone video came out squeezed) |
+| All of a flight's videos as one file (`zf export --all`, "All N videos as one"): parts made alike, then joined without encoding again; sound for all, silence where a video has none | Done; end-to-end test |
 | Hardware encoder where ffmpeg has one; choosing or editing a layout in the app; speed on real 1080p and 4K footage | Open. Only measured so far: the 1024 by 768 clip at about 1 frame a second, which says nothing about speed |
 | MCAP export | Open |
 

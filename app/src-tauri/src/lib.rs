@@ -19,6 +19,7 @@ use zf_store::{
     FlightSort, ImportOptions, Library, LibraryInfo, MediaTools, Overview, ParamDiff, ParamRow,
     SYNC_CONFIDENT, SeriesData, SeriesInfo, SeriesRequest, SyncFound, SyncMethod, TagRow,
     VehicleDetail, VehiclePatch, VehicleRow, VideoRow, find_sync, prepare_video, run_export,
+    run_export_all,
 };
 
 /// An error as the frontend sees it: a stable code and a sentence for the user.
@@ -801,16 +802,29 @@ struct ExportDone {
 /// Starts exporting a video with the flight's telemetry drawn over it to `path`, and returns
 /// the job's id. Progress arrives as `export://progress`, the result as `export://done`. The
 /// library stays usable meanwhile.
-#[tauri::command]
+///
+/// With `whole_flight`, all videos of the flight this video belongs to are exported as one
+/// file, one after another in the order they come in the flight.
+#[tauri::command(async)]
 fn video_export(
     app: AppHandle,
     state: State<AppState>,
     file_id: String,
     options: ExportOptions,
     path: String,
+    whole_flight: Option<bool>,
 ) -> Api<u64> {
     let tools = MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?;
-    let plan = state.with_library(|lib| Ok(lib.plan_export(&file_id, &options, &tools)?))?;
+    let plans = state.with_library(|lib| {
+        if whole_flight.unwrap_or(false) {
+            let video = lib.video(&file_id)?.ok_or_else(|| {
+                ApiError::new("video.missing", "This video is no longer in the library.")
+            })?;
+            Ok(lib.plan_export_all(&video.flight_id, &options, &tools)?)
+        } else {
+            Ok(vec![lib.plan_export(&file_id, &options, &tools)?])
+        }
+    })?;
     let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
     let cancel = CancelToken::new();
     state
@@ -841,8 +855,14 @@ fn video_export(
             cancelled: false,
             error: None,
         };
-        let result: Api<Exported> =
-            run_export(plan, Path::new(&path), &tools, &mut progress, &cancel).map_err(Into::into);
+        let mut plans = plans;
+        let result: Api<Exported> = if plans.len() == 1 {
+            let plan = plans.remove(0);
+            run_export(plan, Path::new(&path), &tools, &mut progress, &cancel)
+        } else {
+            run_export_all(plans, Path::new(&path), &tools, &mut progress, &cancel)
+        }
+        .map_err(Into::into);
         match result {
             Ok(exported) => done.exported = Some(exported),
             Err(err) if err.code == "job.cancelled" => done.cancelled = true,

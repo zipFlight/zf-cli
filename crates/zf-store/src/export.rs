@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 
 use duckdb::params;
 use serde::{Deserialize, Serialize};
-use zf_media::{CancelToken, OverlayExport, Tools, export_with_overlay, overlay_frames};
+use zf_media::{
+    CancelToken, ExportAudio, OverlayExport, Tools, export_with_overlay, join_videos,
+    overlay_frames,
+};
 use zf_render::{Caption, FlightData, Layout, Options, Renderer, Units};
 
 use crate::Library;
@@ -49,6 +52,8 @@ pub struct ExportPlan {
     data: FlightData,
     layout: Layout,
     options: ExportOptions,
+    audio: ExportAudio,
+    has_audio: bool,
 }
 
 /// What an export made.
@@ -93,6 +98,7 @@ pub fn run_export(
         height: plan.height,
         fps: plan.fps,
         strip_metadata: plan.options.privacy,
+        audio: plan.audio,
     };
     let (start_s, fps, video_at_s, pace) = (plan.start_s, plan.fps, plan.video_at_s, plan.pace);
     export_with_overlay(
@@ -112,6 +118,58 @@ pub fn run_export(
         height: export.height,
         frames: overlay_frames(export.duration_s, export.fps),
     })
+}
+
+/// Exports several videos as one file: each is exported as a part beside `output`, then the
+/// parts are joined without encoding again. The plans must come from
+/// [`Library::plan_export_all`], which makes them alike.
+pub fn run_export_all(
+    plans: Vec<ExportPlan>,
+    output: &Path,
+    tools: &Tools,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<Exported> {
+    let total: f64 = plans.iter().map(|p| p.duration_s).sum::<f64>().max(0.001);
+    let privacy = plans.first().is_some_and(|p| p.options.privacy);
+    let name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".into());
+    let work = output.with_file_name(format!(".{name}.parts"));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work)?;
+    let result = (|| -> Result<Exported> {
+        let mut parts = Vec::with_capacity(plans.len());
+        let mut done_s = 0.0;
+        let mut made: Option<Exported> = None;
+        for (i, plan) in plans.into_iter().enumerate() {
+            let part = work.join(format!("part-{i:03}.mp4"));
+            let length = plan.duration_s;
+            // The last hundredth is the joining.
+            let mut share = |f: f64| progress(((done_s + f * length) / total * 0.99).min(0.99));
+            let one = run_export(plan, &part, tools, &mut share, cancel)?;
+            done_s += length;
+            made = Some(match made {
+                Some(sum) => Exported {
+                    duration_s: sum.duration_s + one.duration_s,
+                    frames: sum.frames + one.frames,
+                    ..sum
+                },
+                None => one,
+            });
+            parts.push(part);
+        }
+        join_videos(tools, &parts, output, privacy)?;
+        let made = made.ok_or_else(|| StoreError::Invalid("nothing to export".into()))?;
+        Ok(Exported {
+            path: output.to_string_lossy().into_owned(),
+            ..made
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    progress(1.0);
+    result
 }
 
 impl Library {
@@ -245,7 +303,46 @@ impl Library {
             data,
             layout: options.layout.clone().unwrap_or_else(Layout::standard),
             options: options.clone(),
+            audio: ExportAudio::Copy,
+            has_audio: info.has_audio,
         })
+    }
+
+    /// Reads what is needed to export all of a flight's videos as one file: one plan a
+    /// video, in the order they come in the flight. The file takes its size and frame rate
+    /// from the first; the others are fitted into that, keeping their shape. `from_s` and
+    /// `to_s` of the options are not used.
+    pub fn plan_export_all(
+        &self,
+        flight_id: &str,
+        options: &ExportOptions,
+        tools: &Tools,
+    ) -> Result<Vec<ExportPlan>> {
+        let mut videos = self.videos(flight_id)?;
+        if videos.is_empty() {
+            return Err(StoreError::Invalid("this flight has no videos".into()));
+        }
+        videos.sort_by_key(|v| v.offset_us);
+        let whole = ExportOptions {
+            from_s: None,
+            to_s: None,
+            ..options.clone()
+        };
+        let mut plans = Vec::with_capacity(videos.len());
+        for video in &videos {
+            plans.push(self.plan_export(&video.file_id, &whole, tools)?);
+        }
+        let (width, height, fps) = (plans[0].width, plans[0].height, plans[0].fps);
+        // Parts can only be joined when all have sound of one kind, or none has any.
+        let audio = if plans.iter().any(|p| p.has_audio) {
+            ExportAudio::Uniform
+        } else {
+            ExportAudio::None
+        };
+        for plan in &mut plans {
+            (plan.width, plan.height, plan.fps, plan.audio) = (width, height, fps, audio);
+        }
+        Ok(plans)
     }
 
     /// Plans and runs an export in one call. For the command line and tests.

@@ -364,7 +364,10 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       return v;
     }
     case "video_export": {
-      const length = Number((args.options as { to_s?: number }).to_s ?? 35) - Number((args.options as { from_s?: number }).from_s ?? 0);
+      const own = allVideos().find((x) => x.file_id === args.fileId);
+      const length = args.wholeFlight && own
+        ? videos[own.flight_id].reduce((sum, v) => sum + v.duration_s, 0)
+        : Number((args.options as { to_s?: number }).to_s ?? 35) - Number((args.options as { from_s?: number }).from_s ?? 0);
       for (let i = 0; i <= 20; i++) {
         setTimeout(() => {
           emit("export://progress", { job_id: 4, file_id: args.fileId, fraction: i / 20 });

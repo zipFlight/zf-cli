@@ -111,6 +111,9 @@ enum Command {
         /// Which of the flight's videos, counted from 1 in their order.
         #[arg(long, default_value_t = 1)]
         video: usize,
+        /// Export all of the flight's videos as one file, one after another.
+        #[arg(long, conflicts_with_all = ["video", "from", "to"])]
+        all: bool,
         /// Export only from this second of the video on.
         #[arg(long)]
         from: Option<f64>,
@@ -228,6 +231,7 @@ fn main() -> ExitCode {
         Command::Export {
             library,
             video,
+            all,
             from,
             to,
             privacy,
@@ -262,7 +266,13 @@ fn main() -> ExitCode {
                 layout,
                 max_height,
             };
-            export(&library, &flight, video, &options, &output)
+            export(
+                &library,
+                &flight,
+                (!all).then_some(video),
+                &options,
+                &output,
+            )
         })()),
         Command::Vehicles { library } => report(vehicles(&library)),
         Command::Configs { library, vehicle } => report(configs(&library, &vehicle)),
@@ -304,7 +314,7 @@ fn report(result: zf_store::Result<bool>) -> ExitCode {
 fn export(
     library: &Path,
     flight: &str,
-    video: usize,
+    video: Option<usize>,
     options: &zf_store::ExportOptions,
     output: &Path,
 ) -> zf_store::Result<bool> {
@@ -312,11 +322,18 @@ fn export(
     let tools = zf_store::MediaTools::find()?;
     let lib = Library::open(library)?;
     let videos = lib.videos(flight)?;
-    let Some(chosen) = video.checked_sub(1).and_then(|i| videos.get(i)) else {
-        return Err(zf_store::StoreError::Invalid(format!(
-            "flight {flight} has {} videos; there is no video {video}",
-            videos.len()
-        )));
+    let chosen = match video {
+        Some(n) => Some(
+            n.checked_sub(1)
+                .and_then(|i| videos.get(i))
+                .ok_or_else(|| {
+                    zf_store::StoreError::Invalid(format!(
+                        "flight {flight} has {} videos; there is no video {n}",
+                        videos.len()
+                    ))
+                })?,
+        ),
+        None => None,
     };
     let started = std::time::Instant::now();
     let mut shown = -1i32;
@@ -328,14 +345,22 @@ fn export(
             let _ = std::io::stderr().flush();
         }
     };
-    let done = lib.export_video(
-        &chosen.file_id,
-        options,
-        output,
-        &tools,
-        &mut progress,
-        &CancelToken::new(),
-    );
+    let cancel = CancelToken::new();
+    let done = match chosen {
+        Some(chosen) => lib.export_video(
+            &chosen.file_id,
+            options,
+            output,
+            &tools,
+            &mut progress,
+            &cancel,
+        ),
+        None => lib
+            .plan_export_all(flight, options, &tools)
+            .and_then(|plans| {
+                zf_store::run_export_all(plans, output, &tools, &mut progress, &cancel)
+            }),
+    };
     eprint!("\r\x1b[K");
     let done = done?;
     let took = started.elapsed().as_secs_f64();

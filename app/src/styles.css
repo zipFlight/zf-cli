@@ -506,3 +506,7 @@ select.quiet:hover, select.quiet:focus { background: var(--hover); }
 .stage-progress.second { top: 3.2rem; }
 .export-choice { margin: 0.4rem 0; padding: 0.5rem 0.8rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .export-choice .row { margin: 0.25rem 0; flex-wrap: wrap; }
+
+.export-progress { display: flex; align-items: center; gap: 0.8rem; }
+.export-progress progress { flex: 1; min-width: 8rem; height: 0.9rem; accent-color: var(--series); }
+.export-progress .percent { font-variant-numeric: tabular-nums; min-width: 2.6rem; text-align: right; }

@@ -64,7 +64,7 @@ export default function Replay(props: {
   const [searched, setSearched] = useState<SyncDone | null>(null);
   // Exporting the video with the telemetry over it: the choices while they are being made
   // (times are seconds of the video), the export while it runs, and what the last one made.
-  const [exportChoice, setExportChoice] = useState<{ part: boolean; from: number; to: number; privacy: boolean; height: number } | null>(null);
+  const [exportChoice, setExportChoice] = useState<{ what: "one" | "part" | "all"; from: number; to: number; privacy: boolean; height: number } | null>(null);
   const [exporting, setExporting] = useState<ExportProgress | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const [allEvents, setAllEvents] = useState(false);
@@ -413,24 +413,25 @@ export default function Replay(props: {
   const startExport = async () => {
     if (!video || !flight || !exportChoice) return;
     const choice = exportChoice;
-    if (choice.part && choice.to - choice.from < 0.2) {
+    const part = choice.what === "part";
+    if (part && choice.to - choice.from < 0.2) {
       setFailure("The part to export has no length: its end must come after its start.");
       return;
     }
     const base = (flight.title ?? video.name ?? flight.flight_id).replace(/\.[^.]+$/, "").replace(/[^\w.-]+/g, "_");
-    const path = await pickSavePath(`${base}-telemetry.mp4`);
+    const path = await pickSavePath(`${choice.what === "all" ? (flight.title ?? flight.flight_id).replace(/[^\w.-]+/g, "_") : base}-telemetry.mp4`);
     if (!path) return;
     setFailure(null);
     setExported(null);
     setExportChoice(null);
     setExporting({ job_id: 0, file_id: video.file_id, fraction: 0 });
     api.exportVideo(video.file_id, {
-      from_s: choice.part ? choice.from : undefined,
-      to_s: choice.part ? choice.to : undefined,
+      from_s: part ? choice.from : undefined,
+      to_s: part ? choice.to : undefined,
       privacy: choice.privacy,
       units: currentUnits(),
       max_height: choice.height,
-    }, path)
+    }, path, choice.what === "all")
       .then((job_id) => setExporting((now) => (now ? { ...now, job_id } : now)))
       .catch((err) => {
         setExporting(null);
@@ -550,13 +551,6 @@ export default function Replay(props: {
                 <span>{progress.stage === "compare" ? "Looking for the video's place" : "Making the playback copy"}{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</span>
                 <progress value={progress.fraction} max={1} />
                 <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
-              </div>
-            )}
-            {exporting && (
-              <div className="stage-progress second" role="status">
-                <span>Exporting with telemetry… {Math.round(exporting.fraction * 100)}%</span>
-                <progress value={exporting.fraction} max={1} />
-                <button onClick={() => api.cancelJob(exporting.job_id)} disabled={exporting.job_id === 0}>Cancel</button>
               </div>
             )}
             {searching && !progress && (
@@ -698,7 +692,7 @@ export default function Replay(props: {
               <span className="spacer" />
               <span className="muted small">{video.name} · {video.width}×{video.height} · {video.fps.toFixed(1)} fps</span>
               <button className="link" disabled={exporting !== null}
-                onClick={() => setExportChoice(exportChoice ? null : { part: false, from: 0, to: video.duration_s, privacy: false, height: 0 })}
+                onClick={() => setExportChoice(exportChoice ? null : { what: "one", from: 0, to: video.duration_s, privacy: false, height: 0 })}
                 title="Save this video with the flight's telemetry drawn over it: a small map with the track, height, speed, battery, flight mode and events">
                 Export with telemetry…
               </button>
@@ -712,15 +706,21 @@ export default function Replay(props: {
               <div className="row">
                 <strong>Export with telemetry</strong>
                 <label className="check">
-                  <input type="radio" name="export-part" checked={!exportChoice.part} onChange={() => setExportChoice({ ...exportChoice, part: false })} />
-                  The whole video ({clock(video.duration_s)})
+                  <input type="radio" name="export-what" checked={exportChoice.what === "one"} onChange={() => setExportChoice({ ...exportChoice, what: "one" })} />
+                  {videos.length > 1 ? "This video" : "The whole video"} ({clock(video.duration_s)})
                 </label>
                 <label className="check">
-                  <input type="radio" name="export-part" checked={exportChoice.part} onChange={() => setExportChoice({ ...exportChoice, part: true })} />
+                  <input type="radio" name="export-what" checked={exportChoice.what === "part"} onChange={() => setExportChoice({ ...exportChoice, what: "part" })} />
                   A part of it
                 </label>
+                {videos.length > 1 && (
+                  <label className="check" title="One file with all of this flight's videos, one after another in the order they come in the flight. It has the size of the first; the others are fitted into that with their shape kept.">
+                    <input type="radio" name="export-what" checked={exportChoice.what === "all"} onChange={() => setExportChoice({ ...exportChoice, what: "all" })} />
+                    All {videos.length} videos as one ({clock(videos.reduce((sum, v) => sum + v.duration_s, 0))})
+                  </label>
+                )}
               </div>
-              {exportChoice.part && (
+              {exportChoice.what === "part" && (
                 <div className="row">
                   <span>From <strong>{preciseClock(exportChoice.from)}</strong> to <strong>{preciseClock(exportChoice.to)}</strong> of the video
                     ({clock(Math.max(0, exportChoice.to - exportChoice.from))})</span>
@@ -746,6 +746,14 @@ export default function Replay(props: {
                 <button className="primary" onClick={startExport}>Choose a file and export…</button>
                 <button onClick={() => setExportChoice(null)}>Cancel</button>
               </div>
+            </div>
+          )}
+          {exporting && (
+            <div className="export-choice export-progress" role="status">
+              <strong>Exporting with telemetry</strong>
+              <progress value={exporting.fraction} max={1} />
+              <span className="percent">{Math.round(exporting.fraction * 100)}%</span>
+              <button onClick={() => api.cancelJob(exporting.job_id)} disabled={exporting.job_id === 0}>Cancel</button>
             </div>
           )}
           {exported && <p className="muted small">{exported} <button className="link" onClick={() => setExported(null)}>Dismiss</button></p>}

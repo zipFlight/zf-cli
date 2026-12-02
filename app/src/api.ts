@@ -304,8 +304,12 @@ export const api = {
   /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */
   attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number, findPlace: boolean) =>
     call<number>("video_attach", { flightId, paths, link, maxHeight, findPlace }),
-  /** Exports a video with the telemetry drawn over it to `path`. Returns the job. */
-  exportVideo: (fileId: string, options: ExportOptions, path: string) => call<number>("video_export", { fileId, options, path }),
+  /**
+   * Exports a video with the telemetry drawn over it to `path`; with `wholeFlight`, all videos
+   * of its flight as one file, one after another. Returns the job.
+   */
+  exportVideo: (fileId: string, options: ExportOptions, path: string, wholeFlight = false) =>
+    call<number>("video_export", { fileId, options, path, wholeFlight }),
   /** Looks for a video's place from its sound or picture; `null` tries what is possible. Returns the job. */
   syncVideo: (fileId: string, method: SyncMethod | null) => call<number>("video_sync", { fileId, method }),
   /**

@@ -531,6 +531,120 @@ fn exports_a_video_with_the_telemetry_over_it() {
         changed(50..110, 25..65)
     );
 
+    // A phone held upright stores its picture on its side with a note to turn it. The
+    // export is upright like the video is shown, not squeezed into the stored shape.
+    let upright = dir.0.join("phone.mp4");
+    let turned = Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-display_rotation:v:0",
+            "90",
+            "-i",
+        ])
+        .arg(&source)
+        .args(["-c", "copy", "-metadata", "comment=phone"])
+        .arg(&upright)
+        .status()
+        .unwrap();
+    assert!(turned.success());
+    assert_eq!(
+        zf_media::probe(&tools, &upright)
+            .map(|i| (i.width, i.height))
+            .unwrap(),
+        (480, 640)
+    );
+    let phone = lib
+        .attach_video(&flight, &upright, false, &tools, &mut |_| {}, &cancel)
+        .unwrap();
+    let tall = dir.0.join("tall.mp4");
+    let done = lib
+        .export_video(
+            &phone.file_id,
+            &Default::default(),
+            &tall,
+            &tools,
+            &mut |_| {},
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!((done.width, done.height), (480, 640));
+    let made = zf_media::probe(&tools, &tall).unwrap();
+    assert_eq!((made.width, made.height), (480, 640));
+
+    // All of the flight's videos as one file: the size of the first, the others fitted in
+    // with their shape kept, one after another; sound for all, silence where a video has none.
+    let loud = dir.0.join("loud.mp4");
+    let with_sound = Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("testsrc2=size=320x240:rate=10:duration=2")
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=2"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(&loud)
+        .status()
+        .unwrap();
+    assert!(with_sound.success());
+    lib.attach_video(&flight, &loud, false, &tools, &mut |_| {}, &cancel)
+        .unwrap();
+    let all = dir.0.join("all.mp4");
+    let mut steps = Vec::new();
+    let plans = lib
+        .plan_export_all(&flight, &Default::default(), &tools)
+        .unwrap();
+    assert_eq!(plans.len(), 3);
+    let done =
+        zf_store::run_export_all(plans, &all, &tools, &mut |f| steps.push(f), &cancel).unwrap();
+    assert!(
+        steps.windows(2).all(|w| w[0] <= w[1]) && steps.last() == Some(&1.0),
+        "{steps:?}"
+    );
+    let made = zf_media::probe(&tools, &all).unwrap();
+    assert_eq!(
+        (made.width as i32, made.height as i32),
+        (video.width, video.height)
+    );
+    assert!(
+        (made.duration_s - 8.0).abs() < 0.5 && (done.duration_s - 8.0).abs() < 0.5,
+        "{made:?}"
+    );
+    assert!(made.has_audio);
+    // The upright one sits in the middle of the wider picture with black beside it.
+    let frame = grey_frame(&tools, &all, 4.5);
+    let column = |x: usize| (20..70).map(|y| u32::from(frame[y * 160 + x])).sum::<u32>() / 50;
+    assert!(
+        column(8) < 30 && column(150) < 30 && column(80) > 60,
+        "{} {} {}",
+        column(8),
+        column(80),
+        column(150)
+    );
+    // Nothing is left beside the result.
+    let left: Vec<String> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("parts"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
     // A part too short to be a video, and a video that is gone, are refused.
     let nothing = zf_store::ExportOptions {
         from_s: Some(2.0),

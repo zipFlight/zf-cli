@@ -69,7 +69,7 @@ impl Tools {
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
         let runs = |path: &Path| {
-            Command::new(path)
+            quiet_command(path)
                 .arg("-version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -100,6 +100,20 @@ impl Tools {
             ffprobe: pick("ZF_FFPROBE", "ffprobe")?,
         })
     }
+}
+
+/// A command that opens no console window of its own. On Windows a program started from an
+/// app without a console gets a new one, which would flash up for every ffmpeg run.
+fn quiet_command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 /// What a video file contains.
@@ -263,7 +277,7 @@ fn tail(stderr: &str) -> String {
 }
 
 fn run(program: &Path, tool: &'static str, var: &'static str, args: &[&OsStr]) -> Result<String> {
-    let output = Command::new(program)
+    let output = quiet_command(program)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -311,7 +325,7 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<VideoInfo> {
 /// The option that tells this ffmpeg to keep every frame at its own time, neither dropping
 /// nor repeating any. It was renamed in ffmpeg 5.1, and the old name is going away.
 fn keep_frame_times(ffmpeg: &Path) -> [&'static str; 2] {
-    let version = Command::new(ffmpeg)
+    let version = quiet_command(ffmpeg)
         .arg("-version")
         .stdin(Stdio::null())
         .output()
@@ -370,7 +384,7 @@ pub fn make_proxy(
         max_height / 2 * 2
     };
     let scale = format!("scale=-2:'min({limit},trunc(ih/2)*2)'");
-    let mut child = Command::new(&tools.ffmpeg)
+    let mut child = quiet_command(&tools.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i"])
         .arg(source)
         .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale])
@@ -493,7 +507,7 @@ fn read_raw(
     cancel: &CancelToken,
     each: &mut dyn FnMut(&[u8]),
 ) -> Result<()> {
-    let mut child = Command::new(&tools.ffmpeg)
+    let mut child = quiet_command(&tools.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
         .args(args)
         .arg("pipe:1")
@@ -758,7 +772,7 @@ pub fn pick_encoder(tools: &Tools, hardware: bool) -> Encoder {
 }
 
 fn try_encoders(tools: &Tools) -> Encoder {
-    let listed = Command::new(&tools.ffmpeg)
+    let listed = quiet_command(&tools.ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
         .output()
@@ -779,7 +793,7 @@ fn try_encoders(tools: &Tools) -> Encoder {
 /// Encodes a fifth of a second of black with an encoder and says whether that worked.
 fn trial_encode(tools: &Tools, encoder: Encoder) -> bool {
     let filter = format!("null{}", encoder.filter_tail());
-    Command::new(&tools.ffmpeg)
+    quiet_command(&tools.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
         .args(encoder.before_inputs())
         .args(["-f", "lavfi", "-i", "color=black:s=320x240:r=10:d=0.2"])
@@ -837,7 +851,7 @@ pub fn export_with_overlay(
     // For parts to be joined, a source without sound gets silence of the same length.
     let silence = export.audio == ExportAudio::Uniform
         && !probe(tools, &export.source).is_ok_and(|info| info.has_audio);
-    let mut command = Command::new(&tools.ffmpeg);
+    let mut command = quiet_command(&tools.ffmpeg);
     command
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         .args(export.encoder.before_inputs())
@@ -1038,7 +1052,7 @@ pub fn h264_frames(
     };
     let filter = format!("fps={fps:.3}{scale}");
     let gop = format!("{}", fps.round().max(1.0) as u32);
-    let mut child = Command::new(&tools.ffmpeg)
+    let mut child = quiet_command(&tools.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
         .arg(video)
         .args(["-map", "0:v:0", "-an", "-vf", &filter])

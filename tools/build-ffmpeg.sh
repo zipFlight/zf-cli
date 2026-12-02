@@ -21,6 +21,9 @@
 # The names start with "zipflight-" because a .deb installs them into /usr/bin, where plain
 # "ffmpeg" would collide with the system's own.
 #
+# On Windows it runs in an MSYS2 MinGW shell (packages: git, make, nasm, pkgconf and the
+# mingw-w64 gcc) with rustc on the PATH, and makes .exe files that need no DLL of MinGW.
+#
 # Needs: git, a C compiler, make, nasm, pkg-config. Takes 10 to 30 minutes.
 #   tools/build-ffmpeg.sh [work directory, default target/ffmpeg-build]
 set -euo pipefail
@@ -34,7 +37,11 @@ X264_COMMIT=31e19f92f00c7003fa115047ce50978bc98c3a0d   # branch "stable"
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${1:-$root/target/ffmpeg-build}
 out=$root/app/src-tauri/binaries
-triple=$(rustc -vV | sed -n 's/^host: //p')
+triple=${ZF_TARGET:-$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')}
+case "$(uname -s)" in
+  MINGW* | MSYS*) exe=.exe; static=-static ;;
+  *) exe=; static= ;;
+esac
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 mkdir -p "$work" "$out"
 prefix=$work/prefix
@@ -75,15 +82,15 @@ configure=(
   --enable-indev=lavfi
   --pkg-config-flags=--static
   --extra-cflags="-I$prefix/include"
-  --extra-ldflags="-L$prefix/lib"
+  --extra-ldflags="-L$prefix/lib $static"
 )
 (cd "$work/ffmpeg" &&
   PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure "${configure[@]}" &&
-  make -j"$jobs" ffmpeg ffprobe)
+  make -j"$jobs")
 
-strip -o "$out/zipflight-ffmpeg-$triple" "$work/ffmpeg/ffmpeg"
-strip -o "$out/zipflight-ffprobe-$triple" "$work/ffmpeg/ffprobe"
-chmod 755 "$out/zipflight-ffmpeg-$triple" "$out/zipflight-ffprobe-$triple"
+strip -o "$out/zipflight-ffmpeg-$triple$exe" "$work/ffmpeg/ffmpeg$exe"
+strip -o "$out/zipflight-ffprobe-$triple$exe" "$work/ffmpeg/ffprobe$exe"
+chmod 755 "$out/zipflight-ffmpeg-$triple$exe" "$out/zipflight-ffprobe-$triple$exe"
 
 cat > "$out/FFMPEG-BUILD.txt" <<NOTE
 The ffmpeg and ffprobe programs that come with ZipFlight were built by tools/build-ffmpeg.sh
@@ -101,5 +108,5 @@ Configured with:
 
 Built for $triple on $(date -u +%Y-%m-%d).
 NOTE
-"$out/zipflight-ffmpeg-$triple" -hide_banner -version | head -1
+"$out/zipflight-ffmpeg-$triple$exe" -hide_banner -version | head -1
 ls -l "$out"

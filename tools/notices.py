@@ -16,6 +16,7 @@ import hashlib
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -32,7 +33,7 @@ OTHERS = [
 
 def allowed_licences():
     # Read by hand: Python before 3.11 has no TOML reader of its own.
-    text = (ROOT / "deny.toml").read_text()
+    text = (ROOT / "deny.toml").read_text(encoding="utf-8")
     block = re.search(r"^allow\s*=\s*\[(.*?)\]", text, re.S | re.M)
     if not block:
         sys.exit("deny.toml has no list of allowed licences")
@@ -86,7 +87,7 @@ def texts_in(folder):
     found = []
     for path in sorted(pathlib.Path(folder).iterdir()) if pathlib.Path(folder).is_dir() else []:
         if path.is_file() and TEXT_NAMES.match(path.name) and path.stat().st_size < 200_000:
-            found.append(path.read_text(errors="replace").replace("\r\n", "\n").strip())
+            found.append(path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip())
     return found
 
 
@@ -123,7 +124,7 @@ def js_packages():
     if not modules.is_dir():
         sys.exit("app/node_modules is missing: run `npm install` in app/ first")
     listed = json.loads(subprocess.run(
-        ["npm", "ls", "--omit=dev", "--all", "--json"],
+        [shutil.which("npm") or "npm", "ls", "--omit=dev", "--all", "--json"],
         cwd=ROOT / "app", capture_output=True, text=True).stdout)
     names = set()
 
@@ -139,7 +140,7 @@ def js_packages():
         folder = modules / name
         if not (folder / "package.json").is_file():
             continue
-        info = json.loads((folder / "package.json").read_text())
+        info = json.loads((folder / "package.json").read_text(encoding="utf-8"))
         licence = info.get("license") or "see its licence file"
         if isinstance(licence, dict):
             licence = licence.get("type", "see its licence file")
@@ -199,11 +200,11 @@ def main():
     content = "\n".join(lines)
 
     if check:
-        if not OUT.is_file() or OUT.read_text() != content:
+        if not OUT.is_file() or OUT.read_text(encoding="utf-8") != content:
             sys.exit("THIRD-PARTY-NOTICES.md is out of date: run tools/notices.py")
         print(f"ok: {len(rust)} crates, {len(js)} JavaScript packages, all licences allowed")
     else:
-        OUT.write_text(content)
+        OUT.write_text(content, encoding="utf-8", newline="\n")
         print(f"wrote {OUT.name}: {len(rust)} crates, {len(js)} JavaScript packages, {len(texts)} licence texts")
 
 

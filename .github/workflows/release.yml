@@ -1,0 +1,132 @@
+name: Release
+
+# Builds the installers. A tag "v1.2.3" makes a draft release with them attached; a run started
+# by hand from the Actions page only keeps them as artifacts of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux (.deb, AppImage)
+    # The oldest runner there is: what is built here runs on this system's C library and newer.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system libraries and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            nasm pkg-config file \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: ffmpeg from an earlier run
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: app/src-tauri/binaries
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+      - name: Build ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: tools/build-ffmpeg.sh "$RUNNER_TEMP/ffmpeg-build"
+      - run: npm ci
+        working-directory: app
+      - name: Bundle
+        run: npm run bundle
+        working-directory: app
+      - name: Build zf
+        run: cargo build --release -p zf-cli
+      - name: Collect
+        run: |
+          mkdir out
+          cp target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage out/
+          tar -C target/release -czf out/zf-linux-x86_64.tar.gz zf
+          (cd out && sha256sum * > SHA256SUMS-linux.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zipflight-linux
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (.msi)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: ffmpeg from an earlier run
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: app/src-tauri/binaries
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+      - uses: msys2/setup-msys2@v2
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: git make nasm pkgconf diffutils mingw-w64-x86_64-gcc
+      - name: Build ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: ZF_TARGET=x86_64-pc-windows-msvc tools/build-ffmpeg.sh "$(cygpath "$RUNNER_TEMP")/ffmpeg-build"
+      - run: npm ci
+        working-directory: app
+      - name: Notices
+        run: python tools/notices.py
+      - name: Bundle
+        run: npx tauri build --config src-tauri/tauri.bundle.conf.json --bundles msi
+        working-directory: app
+      - name: Build zf
+        run: cargo build --release -p zf-cli
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir out
+          cp target/release/bundle/msi/*.msi out/
+          cp target/release/zf.exe out/zf-windows-x86_64.exe
+          (cd out && sha256sum * > SHA256SUMS-windows.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zipflight-windows
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: out/*

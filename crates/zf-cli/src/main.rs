@@ -133,9 +133,9 @@ enum Command {
         /// A layout file (JSON) instead of the standard layout.
         #[arg(long)]
         layout: Option<PathBuf>,
-        /// Encode on the processor even where a graphics card could do it.
+        /// Encode on a graphics card where ffmpeg has one that works. Seldom faster: try both.
         #[arg(long)]
-        software: bool,
+        hardware: bool,
         /// The file to write.
         #[arg(long, short)]
         output: PathBuf,
@@ -257,7 +257,7 @@ fn main() -> ExitCode {
             units,
             max_height,
             layout,
-            software,
+            hardware,
             output,
             flight,
         } => report((|| {
@@ -285,7 +285,7 @@ fn main() -> ExitCode {
                 units,
                 layout,
                 max_height,
-                software,
+                hardware,
             };
             export(
                 &library,

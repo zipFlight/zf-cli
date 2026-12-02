@@ -381,7 +381,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       for (let i = 0; i <= 20; i++) {
         setTimeout(() => {
           emit("export://progress", { job_id: 4, file_id: args.fileId, fraction: i / 20 });
-          if (i === 20) emit("export://done", { job_id: 4, file_id: args.fileId, exported: { path: args.path, duration_s: length, width: 1920, height: 1080, frames: Math.round(length * 30), encoder: (args.options as { software?: boolean }).software ? "software" : "nvenc" }, cancelled: false, error: null });
+          if (i === 20) emit("export://done", { job_id: 4, file_id: args.fileId, exported: { path: args.path, duration_s: length, width: 1920, height: 1080, frames: Math.round(length * 30), encoder: (args.options as { hardware?: boolean }).hardware ? "nvenc" : "software" }, cancelled: false, error: null });
         }, 120 * (i + 1));
       }
       return 4;

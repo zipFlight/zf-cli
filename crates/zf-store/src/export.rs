@@ -35,8 +35,10 @@ pub struct ExportOptions {
     pub layout: Option<Layout>,
     /// The result is scaled down to this height when the video is taller. 0 keeps its size.
     pub max_height: u32,
-    /// Encode on the processor even where a graphics card could do it.
-    pub software: bool,
+    /// Encode on a graphics card where ffmpeg has one that works. Off unless asked for: the
+    /// pictures are still decoded and laid over each other on the processor, so the card
+    /// seldom makes an export faster, and on some machines makes it slower.
+    pub hardware: bool,
 }
 
 /// Everything needed to export, read from the library. Made by [`Library::plan_export`].
@@ -351,7 +353,7 @@ impl Library {
             data,
             layout: options.layout.clone().unwrap_or_else(Layout::standard),
             options: options.clone(),
-            encoder: pick_encoder(tools, !options.software),
+            encoder: pick_encoder(tools, options.hardware),
             audio: ExportAudio::Copy,
             has_audio: info.has_audio,
         })

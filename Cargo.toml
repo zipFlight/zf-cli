@@ -42,3 +42,21 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# `tauri dev` runs an unoptimised build. The parts that work through every sample or pixel
+# (reading logs, drawing overlay frames, comparing signals) are several times slower that way,
+# so they are optimised there too. Per package, so that nothing else is built again.
+[profile.dev.package.zf-render]
+opt-level = 3
+[profile.dev.package.zf-ingest]
+opt-level = 3
+[profile.dev.package.zf-sync]
+opt-level = 3
+[profile.dev.package.zf-media]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.fontdue]
+opt-level = 3

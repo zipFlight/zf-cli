@@ -42,7 +42,7 @@ const ANCHORS: [Anchor, string][] = [
   ["top_left", "top left"], ["top_center", "top middle"], ["top_right", "top right"],
   ["bottom_left", "bottom left"], ["bottom_center", "bottom middle"], ["bottom_right", "bottom right"],
 ];
-type OverlayChoice = { widgets: { kind: WidgetKind; anchor: Anchor; on: boolean }[]; size: number; software: boolean };
+type OverlayChoice = { widgets: { kind: WidgetKind; anchor: Anchor; on: boolean }[]; size: number; hardware: boolean };
 /** The same as the layout the export uses when none is given. */
 const standardOverlay = (): OverlayChoice => ({
   widgets: [
@@ -54,7 +54,7 @@ const standardOverlay = (): OverlayChoice => ({
     { kind: "captions", anchor: "bottom_center", on: true },
   ],
   size: 1,
-  software: false,
+  hardware: false,
 });
 /** What was chosen last time, as far as it still makes sense; the standard otherwise. */
 function loadOverlay(): OverlayChoice {
@@ -69,7 +69,7 @@ function loadOverlay(): OverlayChoice {
         return was && places.has(was.anchor) ? { kind: w.kind, anchor: was.anchor, on: was.on !== false } : w;
       }),
       size: [0.75, 1, 1.35].includes(kept.size as number) ? (kept.size as number) : 1,
-      software: kept.software === true,
+      hardware: kept.hardware === true,
     };
   } catch {
     return standard;
@@ -492,7 +492,7 @@ export default function Replay(props: {
       layout: {
         widgets: overlay.widgets.filter((w) => w.on).map((w) => ({ kind: w.kind, anchor: w.anchor, size: overlay.size })),
       },
-      software: overlay.software,
+      hardware: overlay.hardware,
     }, path, choice.what === "all")
       .then((job_id) => setExporting((now) => (now ? { ...now, job_id } : now)))
       .catch((err) => {
@@ -817,9 +817,9 @@ export default function Replay(props: {
                   </select>
                 </label>
                 <button className="link" onClick={() => setOverlay(standardOverlay())}>Standard layout</button>
-                <label className="check" title="A graphics card encodes several times faster where there is one that ffmpeg can use; if it cannot, the processor does it anyway. Tick this when a result from the graphics card looks worse than you want.">
-                  <input type="checkbox" checked={overlay.software} onChange={(e) => setOverlay({ ...overlay, software: e.target.checked })} />
-                  Do not use the graphics card
+                <label className="check" title="Only the last step, encoding, moves to the graphics card; reading the video and laying the read-outs over it stays on the processor. On many machines that makes no export faster, and on some slower: try one export each way. If the card cannot do it, the processor does it anyway.">
+                  <input type="checkbox" checked={overlay.hardware} onChange={(e) => setOverlay({ ...overlay, hardware: e.target.checked })} />
+                  Encode on the graphics card
                 </label>
               </div>
               <div className="row">

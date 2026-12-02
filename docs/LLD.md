@@ -503,7 +503,7 @@ from the min/max level file when a bucket is 40 ms or wider), `video_attach` (`f
 `video_sync` (`file_id`, `method?` = `audio` | `motion`; returns a job id; events `sync://progress {job_id, file_id, fraction}`
 and `sync://done {job_id, file_id, found?, placed, cancelled, error?}` with `found` = `{method, offset_us, confidence, score}`;
 the video is placed only when `confidence` is at least 0.5), `video_export` (`file_id`, `options` = `from_s?`, `to_s?`, `privacy`, `units`,
-`max_height`, `layout?` = `{widgets: [{kind, anchor, size?}]}`, `software?`; `path`, `whole_flight?`; returns a job id; events `export://progress {job_id, file_id, fraction}` and
+`max_height`, `layout?` = `{widgets: [{kind, anchor, size?}]}`, `hardware?`; `path`, `whole_flight?`; returns a job id; events `export://progress {job_id, file_id, fraction}` and
 `export://done {job_id, file_id, exported?, cancelled, error?}`; `exported.encoder` says what encoded it: `software`, `nvenc`, `qsv`, `vaapi` or `video_toolbox`),
 `flight_export_mcap` (`flight_id`, `options` = `videos`, `original_log`; `path`; returns a job id; events `mcap://progress {job_id, flight_id, fraction}` and
 `mcap://done {job_id, flight_id, exported?, cancelled, error?}` with `exported` = `{path, bytes, messages, channels, attachments, video_frames}`; the CLI has the same as `zf mcap`), `video_set_offset` (`file_id`, `offset_us`, `drift_ppm?`; with

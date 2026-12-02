@@ -147,8 +147,8 @@ export type ExportOptions = {
   max_height?: number;
   /** What is shown and where; the standard layout when left out. */
   layout?: OverlayLayout;
-  /** Encode on the processor even where a graphics card could do it. */
-  software?: boolean;
+  /** Encode on a graphics card where ffmpeg has one that works; seldom faster. */
+  hardware?: boolean;
 };
 export type WidgetKind = "map" | "altitude" | "speed" | "battery" | "mode" | "captions";
 export type Anchor = "top_left" | "top_center" | "top_right" | "bottom_left" | "bottom_center" | "bottom_right";

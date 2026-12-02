@@ -23,9 +23,15 @@ const EVENT_ICON: Record<EventRow["kind"], string> = {
 /** Seconds with tenths, for placing a video: 1:23.4 */
 function preciseClock(seconds: number): string {
   const sign = seconds < 0 ? "−" : "";
-  const s = Math.abs(seconds);
+  // Rounded first, so that 119.96 s reads 2:00.0 and not 1:60.0.
+  const s = Math.round(Math.abs(seconds) * 10) / 10;
   return `${sign}${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 }
+
+/** Two tied moments this far apart in the video are enough to tell its clock rate. */
+const TIE_APART_S = 20;
+/** How long a video lasts on the flight's clock. */
+const lengthOf = (v: VideoRow) => v.duration_s * (1 + v.drift_ppm / 1e6);
 
 export default function Replay(props: {
   flightId: string;
@@ -34,6 +40,8 @@ export default function Replay(props: {
   streetMap: boolean;
   /** Height the playback copy is scaled down to; 0 keeps the video's size. */
   proxyHeight: number;
+  /** Whether a video's place is looked for when it is attached. */
+  findOnAttach: boolean;
   onBack: () => void;
   onChanged: () => void;
 }) {
@@ -135,7 +143,7 @@ export default function Replay(props: {
   // that one takes over.
   const videos = flight?.video_list ?? [];
   const covering = (list: VideoRow[], time: number, first: number) =>
-    list.find((v) => time >= (v.offset_us - first) / 1e6 && time < (v.offset_us - first) / 1e6 + v.duration_s);
+    list.find((v) => time >= (v.offset_us - first) / 1e6 && time < (v.offset_us - first) / 1e6 + lengthOf(v));
   const video: VideoRow | null = !flight || videos.length === 0
     ? null
     : (videos.find((v) => v.file_id === selected) ?? covering(videos, t, flight.first_t_us) ?? videos[0]);
@@ -153,13 +161,20 @@ export default function Replay(props: {
   const duration = flight?.duration_s ?? 0;
   /** Flight time at which the video starts and ends. */
   const videoStart = video && flight ? (video.offset_us - flight.first_t_us) / 1e6 : 0;
+  /** Seconds of flight a second of this video lasts: its clock may run a little fast or slow. */
+  const pace = video ? 1 + video.drift_ppm / 1e6 : 1;
   // What the player says the file's length is can be a frame short of what was measured when
   // it was attached. The shorter of the two is where the video ends: past it the player has
   // nothing to show, and asking it to play again would only flash its last frame.
   const [playerLength, setPlayerLength] = useState<{ id: string; length: number } | null>(null);
   const videoLength = video
-    ? Math.min(video.duration_s, playerLength?.id === video.file_id ? playerLength.length : Infinity)
+    ? Math.min(video.duration_s, playerLength?.id === video.file_id ? playerLength.length : Infinity) * pace
     : 0;
+  // A picture held still while the flight's clock is moved to the moment it shows.
+  const [frozen, setFrozen] = useState<{ id: string; at: number } | null>(null);
+  const still = frozen && video && frozen.id === video.file_id ? frozen : null;
+  // The moments of this video the user has tied to the log; two of them give its clock rate.
+  const [ties, setTies] = useState<{ id: string; points: { at: number; t: number }[] } | null>(null);
   const videoEnd = video ? videoStart + videoLength - 0.05 : 0;
   const covers = useCallback(
     (time: number) => video !== null && !videoFailed && time >= videoStart && time < videoEnd,
@@ -173,8 +188,8 @@ export default function Replay(props: {
   }, [video?.file_id, video?.proxy_path]);
 
   // The latest values, for the animation loop, which must not restart on every tick.
-  const live = useRef({ t, rate, duration, videoStart, covers });
-  live.current = { t, rate, duration, videoStart, covers };
+  const live = useRef({ t, rate, duration, videoStart, covers, pace, still: still !== null });
+  live.current = { t, rate, duration, videoStart, covers, pace, still: still !== null };
 
   useEffect(() => {
     if (!playing) {
@@ -184,19 +199,19 @@ export default function Replay(props: {
     let frame = 0;
     let last = performance.now();
     const tick = (now: number) => {
-      const { t, rate, duration, videoStart, covers } = live.current;
+      const { t, rate, duration, videoStart, covers, pace, still } = live.current;
       const el = videoEl.current;
       const dt = ((now - last) / 1000) * rate;
       last = now;
       let next: number;
-      if (el && covers(t) && el.readyState >= 2 && !el.ended) {
+      if (el && !still && covers(t) && el.readyState >= 2 && !el.ended) {
         el.playbackRate = rate;
         if (el.paused) {
-          el.currentTime = Math.max(0, t - videoStart);
+          el.currentTime = Math.max(0, (t - videoStart) / pace);
           el.play().catch(() => {});
           next = t;
         } else {
-          next = videoStart + el.currentTime; // the video is the clock
+          next = videoStart + el.currentTime * pace; // the video is the clock
         }
       } else {
         if (el && !el.paused) el.pause();
@@ -215,21 +230,26 @@ export default function Replay(props: {
   }, [playing]);
 
   const seek = useCallback((time: number) => {
-    const { duration, videoStart, covers } = live.current;
+    const { duration, videoStart, covers, pace, still } = live.current;
     const to = Math.max(0, Math.min(duration, time));
     setT(to);
     const el = videoEl.current;
-    if (el && covers(to)) el.currentTime = to - videoStart;
+    if (still) return;
+    if (el && covers(to)) el.currentTime = (to - videoStart) / pace;
     else el?.pause();
   }, []);
 
   // While paused, the picture follows the clock (scrubbing, nudging the placement).
   useEffect(() => {
     const el = videoEl.current;
-    if (!playing && el && covers(t) && Math.abs(el.currentTime - (t - videoStart)) > 0.02) {
-      el.currentTime = t - videoStart;
+    if (still) {
+      if (el && Math.abs(el.currentTime - still.at) > 0.02) el.currentTime = still.at;
+      return;
     }
-  }, [t, playing, covers, videoStart]);
+    if (!playing && el && covers(t) && Math.abs(el.currentTime - (t - videoStart) / pace) > 0.02) {
+      el.currentTime = (t - videoStart) / pace;
+    }
+  }, [t, playing, covers, videoStart, pace, still?.at]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -273,8 +293,8 @@ export default function Replay(props: {
     pickVideos().then((paths) => {
       if (paths.length === 0) return;
       setFailure(null);
-      setProgress({ job_id: 0, flight_id: flightId, done: 0, total: paths.length, current: paths[0], fraction: 0 });
-      api.attachVideos(flightId, paths, !props.copyVideos, props.proxyHeight).catch((err) => {
+      setProgress({ job_id: 0, flight_id: flightId, done: 0, total: paths.length, current: paths[0], fraction: 0, stage: "copy" });
+      api.attachVideos(flightId, paths, !props.copyVideos, props.proxyHeight, props.findOnAttach).catch((err) => {
         setProgress(null);
         setFailure(errorText(err));
       });
@@ -284,9 +304,54 @@ export default function Replay(props: {
   const [placing, setPlacing] = useState<number | null>(null);
   const start = placing ?? videoStart;
   const saveTimer = useRef(0);
-  useEffect(() => setPlacing(null), [video?.file_id]);
+  useEffect(() => {
+    setPlacing(null);
+    setFrozen(null);
+  }, [video?.file_id]);
+  /** Holds the picture shown now, so that the flight's clock can be moved under it. */
+  const freeze = () => {
+    const el = videoEl.current;
+    if (!video || !el) return;
+    setPlaying(false);
+    el.pause();
+    setFrozen({ id: video.file_id, at: el.currentTime });
+  };
+  /**
+   * Says that the held picture shows the moment the flight's clock is at. One such moment
+   * places the video. Two, far enough apart, also tell how fast its clock runs.
+   */
+  const tie = () => {
+    if (!video || !flight || !still) return;
+    window.clearTimeout(saveTimer.current);
+    const point = { at: still.at, t };
+    const earlier = ties?.id === video.file_id ? ties.points : [];
+    const other = [...earlier].reverse().find((q) => Math.abs(q.at - point.at) >= TIE_APART_S);
+    let newPace = pace;
+    let points = [point];
+    if (other) {
+      const between = (point.t - other.t) / (point.at - other.at);
+      if (Math.abs(between - 1) <= 0.02) {
+        newPace = between;
+        points = [other, point];
+      } else {
+        setFailure(
+          `These two moments would mean the video's clock is ${Math.abs((between - 1) * 100).toFixed(0)}% off, which no camera is. Only the new one was used; the earlier one is forgotten.`,
+        );
+      }
+    }
+    const newStart = point.t - point.at * newPace;
+    setSelected(video.file_id);
+    setFrozen(null);
+    setTies({ id: video.file_id, points });
+    setPlacing(newStart);
+    api.setVideoOffset(video.file_id, flight.first_t_us + newStart * 1e6, points.length === 2 ? (newPace - 1) * 1e6 : undefined)
+      .then(() => load())
+      .then(() => setPlacing(null))
+      .catch((err) => setFailure(errorText(err)));
+  };
   const place = (newStart: number) => {
     if (!video || !flight) return;
+    setTies(null);
     setSelected(video.file_id);
     setPlacing(newStart);
     window.clearTimeout(saveTimer.current);
@@ -306,6 +371,8 @@ export default function Replay(props: {
 
   const reset = () => {
     if (!video) return;
+    setTies(null);
+    setFrozen(null);
     window.clearTimeout(saveTimer.current);
     setSelected(video.file_id);
     api.resetVideo(video.file_id).then(() => load()).then(() => setPlacing(null)).catch((err) => setFailure(errorText(err)));
@@ -316,6 +383,8 @@ export default function Replay(props: {
     setSelected(video.file_id);
     setSearched(null);
     setFailure(null);
+    setTies(null);
+    setFrozen(null);
     setSearching({ job_id: 0, file_id: video.file_id, fraction: 0 });
     api.syncVideo(video.file_id, method)
       .then((job_id) => setSearching((now) => (now ? { ...now, job_id } : now)))
@@ -326,6 +395,8 @@ export default function Replay(props: {
   };
   const moveInOrder = (by: number) => {
     if (!video) return;
+    setTies(null);
+    setFrozen(null);
     window.clearTimeout(saveTimer.current);
     setSelected(video.file_id);
     api.moveVideo(video.file_id, by).then(() => load()).then(() => setPlacing(null)).catch((err) => setFailure(errorText(err)));
@@ -357,6 +428,7 @@ export default function Replay(props: {
   };
   const begin = startText(flight);
   const startOf = (v: VideoRow) => (v === video ? start : (v.offset_us - flight.first_t_us) / 1e6);
+  const tied = video && ties?.id === video.file_id ? ties.points.length : 0;
   // The flight modes as stretches of the timeline. A mode keeps its colour through the flight;
   // the first six get one each, in the order they first appear.
   const modeEvents = events.filter((e) => e.kind === "mode");
@@ -375,6 +447,7 @@ export default function Replay(props: {
     : video?.sync_method === "manual" ? "set by hand"
     : video?.sync_method === "before" ? "ends where the next video starts"
     : place_ > 0 ? "follows the video before it" : "at the start of the flight";
+  const drift = video ? video.drift_ppm : 0;
   // Reset has nothing to do for a video that is where it belongs and at the start already.
   const canReset = video !== null && !(Math.abs(start) < 0.05 && (video.sync_method === "none" || video.sync_method === "metadata"));
   // The last search, when it is about the video on screen and did not place it.
@@ -407,13 +480,13 @@ export default function Replay(props: {
             {video && videoUrl && !videoFailed ? (
               <>
                 <video key={video.file_id} ref={videoEl} src={videoUrl} muted={!video.has_audio} playsInline preload="auto"
-                  style={{ visibility: showVideo && covers(t) ? "visible" : "hidden" }}
+                  style={{ visibility: showVideo && (covers(t) || still) ? "visible" : "hidden" }}
                   onLoadedMetadata={(e) => {
                     const length = e.currentTarget.duration;
                     if (Number.isFinite(length) && length > 0) setPlayerLength({ id: video.file_id, length });
                   }}
                   onError={() => setFailedId(video.file_id)} />
-                {!covers(t) && (
+                {!covers(t) && !still && (
                   <div className="stage-note">
                     {t < start ? `The video starts at ${clock(start)}` : "The video has ended"}
                   </div>
@@ -430,7 +503,7 @@ export default function Replay(props: {
             </div>
             {progress && (
               <div className="stage-progress" role="status">
-                <span>Making the playback copy{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</span>
+                <span>{progress.stage === "compare" ? "Looking for the video's place" : "Making the playback copy"}{progress.total > 1 ? ` (${progress.done + 1} of ${progress.total})` : ""}…</span>
                 <progress value={progress.fraction} max={1} />
                 <button onClick={() => api.cancelJob(progress.job_id)} disabled={progress.job_id === 0}>Cancel</button>
               </div>
@@ -440,6 +513,16 @@ export default function Replay(props: {
                 <span>Comparing the video with the log…</span>
                 <progress value={searching.fraction} max={1} />
                 <button onClick={() => api.cancelJob(searching.job_id)} disabled={searching.job_id === 0}>Cancel</button>
+              </div>
+            )}
+            {still && (
+              <div className="stage-hold" role="status">
+                <span>
+                  Picture held at {preciseClock(still.at)} of the video. Go to the moment of the flight it shows
+                  (scrubber, plots or map), then:
+                </span>
+                <button className="primary" onClick={tie}>It belongs here</button>
+                <button onClick={() => setFrozen(null)}>Cancel</button>
               </div>
             )}
             {showMap && (
@@ -495,8 +578,8 @@ export default function Replay(props: {
             aria-valuenow={Math.round(t)} aria-valuetext={clock(t)}>
             {videos.map((v) => (
               <div key={v.file_id} className={`scrub-video ${v === video ? "" : "other"}`}
-                title={`${v.name ?? "Video"}: ${clock(startOf(v))} to ${clock(startOf(v) + v.duration_s)}`}
-                style={{ left: percent(startOf(v)), width: `calc(${percent(startOf(v) + v.duration_s)} - ${percent(startOf(v))})` }} />
+                title={`${v.name ?? "Video"}: ${clock(startOf(v))} to ${clock(startOf(v) + lengthOf(v))}`}
+                style={{ left: percent(startOf(v)), width: `calc(${percent(startOf(v) + lengthOf(v))} - ${percent(startOf(v))})` }} />
             ))}
             {events.filter((e) => e.severity >= 2 && e.kind !== "message").map((e) => (
               <div key={e.event_id} className="scrub-event" style={{ left: percent(e.t_s) }} title={`${clock(e.t_s)}  ${e.text ?? e.kind}`} />
@@ -524,6 +607,13 @@ export default function Replay(props: {
               <span>
                 Video starts at <strong>{preciseClock(start)}</strong> of the flight
                 <span className="muted"> · {held}</span>
+                {Math.abs(drift) >= 1 && (
+                  <span className="muted" title="How the video's clock runs against the log's, from two moments tied to the log. Reset forgets it.">
+                    {" "}· clock {drift > 0 ? "slow" : "fast"} by {Math.abs(drift) >= 100 ? `${(Math.abs(drift) / 1e4).toFixed(2)}%` : `${Math.abs(drift).toFixed(0)} ppm`}
+                  </span>
+                )}
+                {tied === 1 && <span className="muted"> · tied at one moment; a second, at least {TIE_APART_S} s away in the video, corrects its clock</span>}
+                {tied === 2 && <span className="muted"> · tied at two moments</span>}
               </span>
               <span className="nudges" role="group" aria-label="Move the video along the flight">
                 {[-10, -1, -0.1, 0.1, 1, 10].map((d) => (
@@ -532,9 +622,9 @@ export default function Replay(props: {
                   </button>
                 ))}
               </span>
-              <button onClick={() => place(t - (videoEl.current?.currentTime ?? 0))}
-                title="Keep the picture shown now and say it belongs to the flight time shown now">
-                Picture is now
+              <button onClick={freeze} disabled={!covers(t) || still !== null || searching !== null}
+                title="Tie a picture to the log by hand: pick a picture you can recognise in the plots or on the map (take-off, a sharp turn, landing), hold it, move the flight's clock to that moment and confirm. Doing this for a second picture, at least 20 seconds away in the video, also corrects a video clock that runs fast or slow.">
+                Hold this picture…
               </button>
               <span className="find-place" role="group">
                 <button onClick={() => findPlace(null)} disabled={searching !== null || progress !== null}

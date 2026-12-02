@@ -115,6 +115,8 @@ export type VideoProgress = {
   total: number;
   current: string | null;
   fraction: number;
+  /** `copy` while the playback copy is made, `compare` while the video's place is looked for. */
+  stage: "copy" | "compare";
 };
 export type VideoDone = {
   job_id: number;
@@ -218,12 +220,16 @@ export const api = {
   importPaths: (paths: string[], options: ImportOptions) => call<number>("import_paths", { paths, options }),
   cancelJob: (jobId: number) => call<void>("job_cancel", { jobId }),
   /** `maxHeight` is the height the playback copy is scaled down to; 0 keeps the video's size. */
-  attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number) =>
-    call<number>("video_attach", { flightId, paths, link, maxHeight }),
+  attachVideos: (flightId: string, paths: string[], link: boolean, maxHeight: number, findPlace: boolean) =>
+    call<number>("video_attach", { flightId, paths, link, maxHeight, findPlace }),
   /** Looks for a video's place from its sound or picture; `null` tries what is possible. Returns the job. */
   syncVideo: (fileId: string, method: SyncMethod | null) => call<number>("video_sync", { fileId, method }),
-  setVideoOffset: (fileId: string, offsetUs: number) =>
-    call<VideoRow>("video_set_offset", { fileId, offsetUs: Math.round(offsetUs) }),
+  /**
+   * Places a video. With `driftPpm` its clock rate is set too: a second of video then lasts
+   * `1 + driftPpm / 1e6` seconds of flight. Without, the rate it has is kept.
+   */
+  setVideoOffset: (fileId: string, offsetUs: number, driftPpm?: number) =>
+    call<VideoRow>("video_set_offset", { fileId, offsetUs: Math.round(offsetUs), driftPpm: driftPpm ?? null }),
   /** Takes back a placement, one step per call; returns the flight's videos in their order. */
   resetVideo: (fileId: string) => call<VideoRow[]>("video_reset", { fileId }),
   /** Moves a video earlier (`by` below zero) or later among the flight's videos. */

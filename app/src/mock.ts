@@ -71,7 +71,7 @@ function layOut(list: VideoRow[]) {
   const fixed = (v: VideoRow) => v.sync_method !== "none" && v.sync_method !== "before";
   let end = 0;
   list.forEach((v, i) => {
-    const length = v.duration_s * 1e6;
+    const length = v.duration_s * (1e6 + v.drift_ppm);
     const next = list[i + 1];
     if (!fixed(v)) v.offset_us = v.sync_method === "before" && next && fixed(next) && next.offset_us - length >= 0 ? next.offset_us - length : end;
     end = v.offset_us + length;
@@ -220,7 +220,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       const flightId = String(args.flightId);
       for (let i = 0; i <= 10; i++) {
         setTimeout(() => {
-          emit("video://progress", { job_id: 2, flight_id: flightId, done: 0, total: 1, current: "/sample/dvr.mp4", fraction: i / 10 });
+          emit("video://progress", { job_id: 2, flight_id: flightId, done: 0, total: 1, current: "/sample/dvr.mp4", fraction: i / 10, stage: args.findPlace && i > 7 ? "compare" : "copy" });
           if (i === 10) {
             const v = sampleVideo(flightId, (videos[flightId] ?? []).length);
             (videos[flightId] ??= []).push(v);
@@ -239,6 +239,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       v.offset_us = Number(args.offsetUs);
       v.sync_method = "manual";
       v.sync_conf = null;
+      if (args.driftPpm != null) v.drift_ppm = Number(args.driftPpm);
       layOut(videos[v.flight_id]);
       return v;
     }
@@ -268,6 +269,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       const v = allVideos().find((x) => x.file_id === args.fileId);
       if (!v) throw { code: "store.invalid", message: "This video is no longer in the library." };
       v.sync_conf = null;
+      v.drift_ppm = 0;
       if (v.sync_method !== "none") v.sync_method = "none";
       else if (v.offset_us !== 0) { v.sync_method = "manual"; v.offset_us = 0; }
       layOut(videos[v.flight_id]);

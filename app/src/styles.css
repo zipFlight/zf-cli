@@ -455,3 +455,8 @@ button.link:disabled { opacity: 0.45; text-decoration: none; cursor: default; }
 .find-place select { width: 4.2rem; border-left: none; border-radius: 0 6px 6px 0; }
 .find-place button:not(:last-child) { border-radius: 6px 0 0 6px; }
 .banner.guess { background: color-mix(in srgb, var(--warning) 16%, var(--surface)); border: 1px solid var(--warning); border-radius: 6px; padding: 0.5rem 0.7rem; font-size: 0.9rem; }
+
+/* A picture held still to tie it to the log. */
+.stage-hold { position: absolute; left: 50%; bottom: 0.6rem; transform: translateX(-50%); z-index: 6; display: flex; gap: 0.6rem; align-items: center;
+  max-width: 92%; background: rgba(20, 20, 20, 0.9); color: #fff; padding: 0.45rem 0.7rem; border-radius: 8px; font-size: 0.88rem; }
+.stage-hold button { white-space: nowrap; padding: 0.15rem 0.6rem; }

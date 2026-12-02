@@ -90,6 +90,9 @@ pub struct PreparedVideo {
     has_thumb: bool,
 }
 
+/// The most a video's clock is taken to run fast or slow against the log's.
+pub const MAX_DRIFT_PPM: f64 = 20_000.0;
+
 /// One video as the layout sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Slot {
@@ -482,7 +485,8 @@ impl Library {
             |r| r.get(0),
         )?;
         let mut stmt = conn.prepare(
-            "SELECT file_id, sync_method, offset_us, CAST(COALESCE(duration_s, 0) * 1e6 AS BIGINT)
+            "SELECT file_id, sync_method, offset_us,
+                    CAST(COALESCE(duration_s, 0) * (1e6 + COALESCE(drift_ppm, 0)) AS BIGINT)
              FROM videos WHERE flight_id = ? ORDER BY seq NULLS LAST, offset_us, file_id",
         )?;
         let rows = stmt
@@ -545,6 +549,29 @@ impl Library {
         self.place_video(file_id, offset_us, "manual", None)
     }
 
+    /// Places a video by hand and says how its clock runs against the log's: a second of
+    /// video lasts `1 + drift_ppm / 1e6` seconds of flight. This is what two moments tied
+    /// to the log give (a two-point lock). Drifts beyond two percent are refused: no camera
+    /// is that far out, so the two moments must be wrong.
+    pub fn set_video_sync(
+        &self,
+        file_id: &str,
+        offset_us: i64,
+        drift_ppm: f64,
+    ) -> Result<VideoRow> {
+        if !drift_ppm.is_finite() || drift_ppm.abs() > MAX_DRIFT_PPM {
+            return Err(StoreError::Invalid(format!(
+                "a video clock cannot be {:.1}% off; check the two moments",
+                drift_ppm / 1e4
+            )));
+        }
+        self.catalog().connection().execute(
+            "UPDATE videos SET drift_ppm = ? WHERE file_id = ?",
+            params![drift_ppm, file_id],
+        )?;
+        self.place_video(file_id, offset_us, "manual", None)
+    }
+
     /// Holds a video at `offset_us`, recording what put it there.
     pub(crate) fn place_video(
         &self,
@@ -591,17 +618,17 @@ impl Library {
         if !at_home {
             match by_clock {
                 Some(start) => conn.execute(
-                    "UPDATE videos SET offset_us = ?, sync_method = 'metadata', sync_conf = NULL WHERE file_id = ?",
+                    "UPDATE videos SET offset_us = ?, sync_method = 'metadata', sync_conf = NULL, drift_ppm = 0 WHERE file_id = ?",
                     params![start, file_id],
                 )?,
                 None => conn.execute(
-                    "UPDATE videos SET sync_method = 'none', sync_conf = NULL WHERE file_id = ?",
+                    "UPDATE videos SET sync_method = 'none', sync_conf = NULL, drift_ppm = 0 WHERE file_id = ?",
                     params![file_id],
                 )?,
             };
         } else if offset_us != first_t_us {
             conn.execute(
-                "UPDATE videos SET offset_us = ?, sync_method = 'manual', sync_conf = NULL WHERE file_id = ?",
+                "UPDATE videos SET offset_us = ?, sync_method = 'manual', sync_conf = NULL, drift_ppm = 0 WHERE file_id = ?",
                 params![first_t_us, file_id],
             )?;
         }

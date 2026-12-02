@@ -91,7 +91,9 @@ guesses, not commitments. Total: about 14 weeks.
 | `zf-store::sync`: the log's side from the canonical signals (turn rate from attitude; ESC speed, else motor outputs, else throttle), plan / find / record, `sync_method` `audio` or `motion` with `sync_conf`; a camera clock inside the flight limits the search to 5 minutes around it | Done; end-to-end test recovers a known start within 0.1 s by picture and by sound, and leaves an unrelated video alone |
 | `zf sync <flight> [--method auto\|audio\|motion] [--always]` | Done |
 | App: "Find its place" on the replay page, progress with Cancel, placed only when at least 50% sure, otherwise the best guess is offered | Done; checked in a browser on sample data |
-| Two-point lock (sets `drift_ppm`); search on attach; trying it on real flight pairs | Open. The only real pair so far (flight 83 with a 35 s clip at about 1 frame a second) is too little to place: 6% sure, correctly not placed |
+| Tying a picture to the log by hand: hold a picture, move the flight's clock to the moment it shows, confirm. One tie places the video; two, at least 20 s apart in the video, also set `drift_ppm` (refused beyond 2%). Playback, the scrubber and the layout of following videos use the rate. Replaces "Picture is now" | Done (2026-12-02); checked in a browser with a real clip |
+| Search on attach, with a setting (on by default); places only on a confident result | Done (2026-12-02) |
+| Trying the search on real flight pairs; finding the clock rate automatically (first and last part of a long video searched separately) | Open. The only real pair so far (flight 83 with a 35 s clip at about 1 frame a second) is too little to place: 6% sure, correctly not placed. Real aerial video expected the week of 2026-12-07 |
 
 ## M0 spikes
 

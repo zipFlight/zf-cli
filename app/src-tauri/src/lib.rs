@@ -417,9 +417,11 @@ struct VideoProgress {
     flight_id: String,
     done: usize,
     total: usize,
-    /// File being worked on, and how far its playback copy has got (0 to 1).
+    /// File being worked on, and how far the current stage of it has got (0 to 1).
     current: Option<String>,
     fraction: f64,
+    /// `copy` while the playback copy is made, `compare` while the video's place is looked for.
+    stage: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -434,6 +436,10 @@ struct VideoDone {
 /// Starts attaching video files to a flight in the background and returns the job's id.
 /// Progress arrives as `video://progress`, the result as `video://done`. The library is held
 /// only at the start and end of each file, not while its playback copy is encoded.
+///
+/// With `find_place`, each video's place on the flight is then looked for from its picture
+/// and sound, and taken when the result is a confident one. A search that finds nothing, or
+/// fails, leaves the video attached where the usual rules put it.
 #[tauri::command]
 fn video_attach(
     app: AppHandle,
@@ -442,6 +448,7 @@ fn video_attach(
     paths: Vec<String>,
     link: Option<bool>,
     max_height: Option<u32>,
+    find_place: Option<bool>,
 ) -> Api<u64> {
     let tools = MediaTools::find().map_err(|err| ApiError::new(err.code(), err.to_string()))?;
     state.with_library(|_| Ok(()))?;
@@ -469,6 +476,7 @@ fn video_attach(
                 done.cancelled = true;
                 break;
             }
+            let stage = std::cell::Cell::new("copy");
             let report = |fraction: f64| {
                 let progress = VideoProgress {
                     job_id,
@@ -477,15 +485,16 @@ fn video_attach(
                     total,
                     current: Some(path.clone()),
                     fraction,
+                    stage: stage.get(),
                 };
                 let _ = app.emit("video://progress", progress);
             };
             report(0.0);
-            let mut last = 0.0;
+            let last = std::cell::Cell::new(0.0);
             // Not every step of the encoder needs to reach the window.
             let mut progress = |fraction: f64| {
-                if fraction - last >= 0.01 || fraction >= 1.0 {
-                    last = fraction;
+                if fraction - last.get() >= 0.01 || fraction >= 1.0 {
+                    last.set(fraction);
                     report(fraction);
                 }
             };
@@ -501,7 +510,32 @@ fn video_attach(
                 .and_then(|plan| Ok(prepare_video(plan, &tools, &mut progress, &cancel)?))
                 .and_then(|prepared| state.with_library(|lib| Ok(lib.commit_video(prepared)?)));
             match result {
-                Ok(video) => done.attached.push(video),
+                Ok(mut video) => {
+                    if find_place.unwrap_or(false) {
+                        stage.set("compare");
+                        last.set(0.0);
+                        report(0.0);
+                        let found = state
+                            .with_library(|lib| Ok(lib.plan_sync(&video.file_id, None)?))
+                            .and_then(|plan| Ok(find_sync(&plan, &tools, &mut progress, &cancel)?));
+                        match found {
+                            Ok(found) if found.confidence >= SYNC_CONFIDENT => {
+                                if let Ok(placed) =
+                                    state.with_library(|lib| Ok(lib.commit_sync(&found)?))
+                                {
+                                    video = placed;
+                                }
+                            }
+                            Err(err) if err.code == "job.cancelled" => done.cancelled = true,
+                            // Nothing clear enough, or nothing to compare: it stays as attached.
+                            _ => {}
+                        }
+                    }
+                    done.attached.push(video);
+                    if done.cancelled {
+                        break;
+                    }
+                }
                 Err(err) if err.code == "job.cancelled" => {
                     done.cancelled = true;
                     break;
@@ -613,9 +647,21 @@ fn video_sync(
 }
 
 /// Places a video on its flight's timeline: `offset_us` is the log time at which it starts.
+/// With `drift_ppm`, also sets how its clock runs against the log's (a two-point lock): a
+/// second of video lasts `1 + drift_ppm / 1e6` seconds of flight. Without, that is kept.
 #[tauri::command(async)]
-fn video_set_offset(state: State<AppState>, file_id: String, offset_us: i64) -> Api<VideoRow> {
-    state.with_library(|lib| Ok(lib.set_video_offset(&file_id, offset_us)?))
+fn video_set_offset(
+    state: State<AppState>,
+    file_id: String,
+    offset_us: i64,
+    drift_ppm: Option<f64>,
+) -> Api<VideoRow> {
+    state.with_library(|lib| {
+        Ok(match drift_ppm {
+            Some(drift_ppm) => lib.set_video_sync(&file_id, offset_us, drift_ppm)?,
+            None => lib.set_video_offset(&file_id, offset_us)?,
+        })
+    })
 }
 
 /// Takes back a video's placement: first to where it would be without the user (the camera's

@@ -35,6 +35,7 @@ export default function App() {
   const [copyLogs, setCopyLogs] = useStored("zf.copyLogs", true);
   const [path, setPath] = useState("");
   const [streetMap, setStreetMap] = useStored("zf.streetMap", false);
+  const [findOnAttach, setFindOnAttach] = useStored("zf.findOnAttach", true);
   const [proxyHeight, setProxyHeightState] = useState(() => {
     try {
       const saved = localStorage.getItem("zf.proxyHeight");
@@ -174,6 +175,15 @@ export default function App() {
                   <option value={0}>same size as the video</option>
                 </select>
               </label>
+              <label className="check">
+                <input type="checkbox" checked={findOnAttach} onChange={(e) => setFindOnAttach(e.target.checked)} />
+                Look for each video's place on the flight when it is attached
+              </label>
+              <p className="muted small">
+                The video's picture and sound are compared with the log. It is placed only when one place stands
+                out clearly; otherwise it stays where it would be anyway, and you can place it by hand. Takes a
+                moment longer per video.
+              </p>
               <p className="muted small">
                 Replay shows a copy of each video that is made when you attach it, because camera files often do
                 not seek well. A video is never enlarged. Larger copies take more space and need a faster
@@ -198,7 +208,7 @@ export default function App() {
           )}
         </div>
       ) : (
-        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} proxyHeight={proxyHeight} onLibraryChanged={refresh} />
+        <Library library={library} copyLogs={copyLogs} streetMap={streetMap} proxyHeight={proxyHeight} findOnAttach={findOnAttach} onLibraryChanged={refresh} />
       )}
     </div>
   );

@@ -27,7 +27,7 @@ pub use query::{
 };
 pub use series::{SeriesData, SeriesInfo, SeriesRequest};
 pub use sync::{SYNC_CONFIDENT, SyncFound, SyncMethod, SyncPlan, find_sync};
-pub use video::{PreparedVideo, VideoPlan, VideoRow, prepare_video};
+pub use video::{MAX_DRIFT_PPM, PreparedVideo, VideoPlan, VideoRow, prepare_video};
 pub use zf_media::Tools as MediaTools;
 pub use zf_model as model;
 

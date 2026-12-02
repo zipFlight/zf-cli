@@ -398,6 +398,20 @@ fn several_videos_keep_an_order() {
         (start, "manual")
     );
 
+    // Two moments tied to the log give the video's clock a rate; the one that follows starts
+    // where it then ends, and a reset forgets the rate.
+    let at = start + 20_000_000;
+    let synced = lib.set_video_sync(&a.file_id, at, 10_000.0).unwrap();
+    assert_eq!(
+        (synced.drift_ppm, synced.sync_method.as_str()),
+        (10_000.0, "manual")
+    );
+    assert_eq!(names(&lib)[2].1, 20_000_000 + (us(&a) as f64 * 1.01) as i64);
+    assert!(lib.set_video_sync(&a.file_id, at, 50_000.0).is_err());
+    lib.reset_video(&a.file_id).unwrap();
+    assert_eq!(lib.video(&a.file_id).unwrap().unwrap().drift_ppm, 0.0);
+    assert_eq!(names(&lib)[2].1, us(&c) + us(&a));
+
     // Removing one closes the gap it leaves among those that follow each other.
     lib.remove_video(&a.file_id).unwrap();
     assert_eq!(

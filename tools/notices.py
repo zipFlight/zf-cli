@@ -94,7 +94,7 @@ def texts_in(folder):
 def rust_packages():
     meta = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked"],
-        cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+        cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8").stdout)
     by_id = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     todo = [p["id"] for p in meta["packages"] if p["name"] in ROOTS]
@@ -125,7 +125,7 @@ def js_packages():
         sys.exit("app/node_modules is missing: run `npm install` in app/ first")
     listed = json.loads(subprocess.run(
         [shutil.which("npm") or "npm", "ls", "--omit=dev", "--all", "--json"],
-        cwd=ROOT / "app", capture_output=True, text=True).stdout)
+        cwd=ROOT / "app", capture_output=True, text=True, encoding="utf-8").stdout)
     names = set()
 
     def walk(node):

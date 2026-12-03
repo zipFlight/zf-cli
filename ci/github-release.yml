@@ -47,7 +47,7 @@ jobs:
           key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
       - name: Build ffmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: tools/build-ffmpeg.sh "$RUNNER_TEMP/ffmpeg-build"
+        run: bash tools/build-ffmpeg.sh "$RUNNER_TEMP/ffmpeg-build"
       - run: npm ci
         working-directory: app
       - name: Bundle
@@ -96,7 +96,7 @@ jobs:
       - name: Build ffmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         shell: msys2 {0}
-        run: ZF_TARGET=x86_64-pc-windows-msvc tools/build-ffmpeg.sh "$(cygpath "$RUNNER_TEMP")/ffmpeg-build"
+        run: ZF_TARGET=x86_64-pc-windows-msvc bash tools/build-ffmpeg.sh "$(cygpath "$RUNNER_TEMP")/ffmpeg-build"
       - run: npm ci
         working-directory: app
       - name: Notices

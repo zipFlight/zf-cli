@@ -21,7 +21,7 @@ jobs:
     name: Core crates
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       # The video tests run the real ffmpeg and skip themselves where there is none.
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: dtolnay/rust-toolchain@1.97.0
@@ -36,13 +36,13 @@ jobs:
     name: Dependency licences
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources
       # The notices that ship in the installers list every dependency: they must be current.
       - uses: dtolnay/rust-toolchain@1.97.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -56,7 +56,7 @@ jobs:
     name: Desktop app
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install system libraries for Tauri
         run: |
           sudo apt-get update
@@ -65,7 +65,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm

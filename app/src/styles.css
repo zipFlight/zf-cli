@@ -120,12 +120,25 @@ select option { background-color: var(--surface); color: var(--ink); }
 .app { height: 100%; display: flex; flex-direction: column; }
 header {
   display: flex; align-items: center; gap: 1rem;
-  padding: 0.5rem 1rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.8rem;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
+  user-select: none; -webkit-user-select: none;
 }
-header .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.brand { font-weight: 700; font-size: 1.05rem; }
+header .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+header nav { flex: none; }
+.brand { font-weight: 700; font-size: 1.05rem; margin-left: -0.5rem; }
+.brand-mark { width: 22px; height: 22px; flex: none; }
+/* Stand-ins for the system's window buttons. */
+.window-buttons { display: flex; flex: none; margin-left: 0.25rem; }
+.window-buttons button {
+  border: none; background: none; border-radius: 6px;
+  width: 34px; height: 28px; padding: 0;
+  display: grid; place-items: center;
+}
+.window-buttons svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
+.window-buttons button:hover { background: var(--selected); }
+.window-buttons button.close:hover { background: #d8392b; color: #fff; }
 .page { max-width: 720px; width: 100%; margin: 0 auto; padding: 2rem 1.5rem; overflow: auto; }
 .chooser { margin: 1rem 0; }
 .chooser label { display: block; font-weight: 600; margin-bottom: 0.3rem; }

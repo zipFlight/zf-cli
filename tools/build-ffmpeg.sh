@@ -21,8 +21,8 @@
 # The names start with "zipflight-" because a .deb installs them into /usr/bin, where plain
 # "ffmpeg" would collide with the system's own.
 #
-# On Windows it runs in an MSYS2 MinGW shell (packages: git, make, nasm, pkgconf and the
-# mingw-w64 gcc) with rustc on the PATH, and makes .exe files that need no DLL of MinGW.
+# On Windows it runs in an MSYS2 UCRT64 shell (packages: git, make, nasm, pkgconf and the
+# mingw-w64-ucrt gcc) with rustc on the PATH, and makes .exe files that need no DLL of MinGW.
 #
 # Needs: git, a C compiler, make, nasm, pkg-config. Takes 10 to 30 minutes.
 #   tools/build-ffmpeg.sh [work directory, default target/ffmpeg-build]
@@ -38,10 +38,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=${1:-$root/target/ffmpeg-build}
 out=$root/app/src-tauri/binaries
 triple=${ZF_TARGET:-$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')}
-case "$(uname -s)" in
-  MINGW* | MSYS*) exe=.exe; static=-static ;;
-  *) exe=; static= ;;
-esac
+if [ "${OS:-}" = Windows_NT ]; then exe=.exe; static=-static; else exe=; static=; fi
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 mkdir -p "$work" "$out"
 prefix=$work/prefix

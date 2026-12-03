@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText, inDesktopApp, pickFolder, setLibraryRoot, type AppInfo, type FlightFilter, type LibraryInfo } from "./api";
 import { UNIT_CHOICES, currentUnits, duration, setUnits, type Units } from "./format";
 import Vehicles from "./Vehicles";
@@ -111,19 +112,37 @@ export default function App() {
 
   return (
     <div className="app">
-      <header>
-        <span className="brand">ZipFlight</span>
+      {/* The window has no title bar of its own: this row is it. Its empty parts drag the
+          window (double click: full size), and the buttons at the end stand in for the
+          system's. The attribute works only on the element under the pointer, so each
+          part that is not a control carries it. */}
+      <header data-tauri-drag-region>
+        <img className="brand-mark" src="/icon.svg" alt="" data-tauri-drag-region />
+        <span className="brand" data-tauri-drag-region>ZipFlight</span>
         {library && (
-          <span className="muted small">
+          <span className="muted small" data-tauri-drag-region>
             {library.flights} {library.flights === 1 ? "flight" : "flights"} · {duration(library.total_duration_s)} logged · {library.root}
           </span>
         )}
-        <span className="spacer" />
+        <span className="spacer" data-tauri-drag-region />
         <nav>
           <button className={screen === "library" ? "tab active" : "tab"} onClick={() => { setStartFilter(null); setScreen("library"); }}>Library</button>
           {library && <button className={screen === "vehicles" ? "tab active" : "tab"} onClick={() => setScreen("vehicles")}>Vehicles</button>}
           <button className={screen === "settings" ? "tab active" : "tab"} onClick={() => setScreen("settings")}>Settings</button>
         </nav>
+        {inDesktopApp && (
+          <div className="window-buttons">
+            <button aria-label="Minimise" title="Minimise" onClick={() => void getCurrentWindow().minimize()}>
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.5h8" /></svg>
+            </button>
+            <button aria-label="Full size or back" title="Full size or back" onClick={() => void getCurrentWindow().toggleMaximize()}>
+              <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" /></svg>
+            </button>
+            <button className="close" aria-label="Close" title="Close" onClick={() => void getCurrentWindow().close()}>
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+            </button>
+          </div>
+        )}
       </header>
 
       {failure && <p className="error banner">{failure}</p>}

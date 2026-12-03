@@ -23,7 +23,7 @@ jobs:
     # The oldest runner there is: what is built here runs on this system's C library and newer.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install system libraries and build tools
         run: |
           sudo apt-get update
@@ -34,14 +34,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: ffmpeg from an earlier run
         id: ffmpeg
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: app/src-tauri/binaries
           key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
@@ -61,7 +61,7 @@ jobs:
           cp target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage out/
           tar -C target/release -czf out/zf-linux-x86_64.tar.gz zf
           (cd out && sha256sum * > SHA256SUMS-linux.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: zipflight-linux
           path: out/*
@@ -71,28 +71,28 @@ jobs:
     name: Windows (.msi)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: ffmpeg from an earlier run
         id: ffmpeg
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: app/src-tauri/binaries
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+          key: ffmpeg-ucrt-${{ runner.os }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
       - uses: msys2/setup-msys2@v2
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           path-type: inherit
-          install: git make nasm pkgconf diffutils mingw-w64-x86_64-gcc
+          install: git make nasm pkgconf diffutils mingw-w64-ucrt-x86_64-gcc
       - name: Build ffmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         shell: msys2 {0}
@@ -113,7 +113,7 @@ jobs:
           cp target/release/bundle/msi/*.msi out/
           cp target/release/zf.exe out/zf-windows-x86_64.exe
           (cd out && sha256sum * > SHA256SUMS-windows.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: zipflight-windows
           path: out/*
@@ -125,7 +125,7 @@ jobs:
     needs: [linux, windows]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true

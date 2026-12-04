@@ -117,7 +117,7 @@ export default function App() {
           system's. The attribute works only on the element under the pointer, so each
           part that is not a control carries it. */}
       <header data-tauri-drag-region>
-        <img className="brand-mark" src="/icon.svg" alt="" data-tauri-drag-region />
+        <img className="brand-mark" src={`${import.meta.env.BASE_URL}icon.svg`} alt="" data-tauri-drag-region />
         <span className="brand" data-tauri-drag-region>ZipFlight</span>
         {library && (
           <span className="muted small" data-tauri-drag-region>

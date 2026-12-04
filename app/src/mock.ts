@@ -58,13 +58,29 @@ for (let i = 0; i < 24; i++) {
     track_preview: track(90, 45.0004 + (i % 4) * 0.0002, 7.0003 - (i % 3) * 0.0003, 0.0006 + (i % 5) * 0.0002, 1.2 + (i % 6) * 0.45),
   }));
 }
-// Videos per flight. `/sample.mp4` only plays when such a file is served next to the page.
+// Videos per flight. `sample.mp4` only plays when such a file is served next to the page.
+const BASE = import.meta.env.BASE_URL;
 const videos: Record<string, VideoRow[]> = {};
 const sampleVideo = (flightId: string, n: number): VideoRow => ({
   file_id: `v${flightId}${n}`, flight_id: flightId, name: n === 0 ? "dvr.mp4" : `dvr-${n + 1}.mp4`, duration_s: 35, width: 1280, height: 720, fps: 30,
-  codec: "h264", has_audio: false, offset_us: 0, drift_ppm: 0, sync_method: "none", proxy_path: "/sample.mp4",
+  codec: "h264", has_audio: false, offset_us: 0, drift_ppm: 0, sync_method: "none", proxy_path: `${BASE}sample.mp4`,
   thumb_path: null, original_in_library: true, sync_conf: null,
 });
+
+// The build for the website (`npm run build:demo`) starts with videos on two flights, as long
+// as the flights themselves, so that its scenarios have something to play. The files are the
+// website's, in `media/` beside the page.
+if (import.meta.env.MODE === "demo") {
+  for (const [flightId, file] of [["e74dc70a38e4f583", "loop.mp4"], ["bc2fdbba6ccfa48c", "failsafe.mp4"]]) {
+    const row = flights.find((f) => f.flight_id === flightId);
+    if (!row) continue;
+    videos[flightId] = [{
+      ...sampleVideo(flightId, 0), name: "onboard.mp4", duration_s: row.duration_s, width: 640, height: 360, fps: 12,
+      sync_method: "metadata", proxy_path: `${BASE}media/${file}`,
+    }];
+    row.videos = 1;
+  }
+}
 
 /** The same rule as the library's: videos nothing holds in place are glued to a neighbour. */
 function layOut(list: VideoRow[]) {
@@ -346,7 +362,7 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
             (videos[flightId] ??= []).push(v);
             layOut(videos[flightId]);
             const row = flights.find((f) => f.flight_id === flightId);
-            if (row) { row.videos = videos[flightId].length; row.video_thumb = "/sample-thumb.jpg"; }
+            if (row) { row.videos = videos[flightId].length; row.video_thumb = `${BASE}sample-thumb.jpg`; }
             emit("video://done", { job_id: 2, flight_id: flightId, attached: [v], failed: [], cancelled: false });
           }
         }, 150 * (i + 1));

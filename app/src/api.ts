@@ -267,6 +267,94 @@ export type JobDone = {
 };
 export type ApiError = { code: string; message: string };
 
+/** Whether the log says what a citation says; filled in by ZipFlight, not by the model. */
+export type CitationCheck = { ok: boolean; note: string; min?: number; max?: number };
+/** A fragment of the log a statement rests on. Times are seconds since the log started. */
+export type Citation = {
+  kind: "metric" | "event" | "param" | null;
+  metric?: string;
+  min?: number;
+  max?: number;
+  unit?: string;
+  start_s?: number;
+  end_s?: number;
+  text?: string;
+  name?: string;
+  value?: number;
+  checked?: CitationCheck;
+};
+export type Statement = {
+  statement: string;
+  citations: Citation[];
+  severity?: "info" | "low" | "medium" | "high" | "critical";
+  confidence?: "low" | "medium" | "high";
+  /** Set by ZipFlight when the model gave no citation at all. */
+  uncited?: boolean;
+};
+export type GroupReport = {
+  group: string;
+  status: "ok" | "anomalies" | "insufficient_data";
+  summary: string;
+  findings: Statement[];
+  data_gaps: string[];
+  questions: string[];
+};
+export type Recommendation = {
+  action: string;
+  kind?: "parameter" | "hardware" | "test_flight" | "logging" | "procedure" | null;
+  params: { name: string; from?: number | null; to: number }[];
+  rationale: string;
+  verify?: string | null;
+  citations: Citation[];
+};
+export type AnalysisReport = {
+  verdict: "problem_found" | "no_problem" | "inconclusive";
+  headline: string;
+  problem: Statement[];
+  manifestation: Statement[];
+  root_cause: Statement[];
+  previous_recommendation: {
+    provided: boolean;
+    outcome: "resolved" | "partly_resolved" | "not_resolved" | "not_applied" | "cannot_tell" | "none";
+    statements: Statement[];
+  };
+  recommendations: Recommendation[];
+  other_findings: Statement[];
+  data_gaps: string[];
+};
+export type GroupOutcome = {
+  group: string;
+  title: string;
+  seconds: number;
+  report: GroupReport | null;
+  error: string | null;
+  citations: { total: number; confirmed: number };
+  repaired: boolean;
+};
+/** An analysis as it is stored beside the flight. */
+export type AnalysisRecord = {
+  schema: string;
+  id: string;
+  flight_id: string;
+  created_utc: string;
+  status: "complete" | "partial" | "failed" | "cancelled";
+  seconds: number;
+  runner: { runner?: string; version?: string | null } & Record<string, unknown>;
+  groups: GroupOutcome[];
+  report: AnalysisReport | null;
+  error: string | null;
+  citations: { total: number; confirmed: number };
+  /** What the previous analysis of this vehicle recommended, as the Analyzer was told. */
+  previous: { flight_id: string; flight_start_utc: string | null; headline: string } | null;
+};
+export type AnalysisStage = { stage: string; title: string; state: "waiting" | "running" | "done" | "failed"; note: string | null };
+export type RunningAnalysis = { job_id: number; flight_id: string; stages: AnalysisStage[] };
+export type AnalysisDone = { job_id: number; flight_id: string; record: AnalysisRecord | null; cancelled: boolean; error: ApiError | null };
+export type AnalysisState = { ids: string[]; record: AnalysisRecord | null; running: RunningAnalysis | null };
+export type AnalysisSetup = { project: string; aislang: string | null; problems: string[] };
+/** A metric in steps, each with its lowest, mean and highest value. Empty when `n` is 0. */
+export type AnalysisSeries = { metric: string; unit?: string | null; n?: number; t_s?: number[]; min?: number[]; mean?: number[]; max?: number[] };
+
 export const inDesktopApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -348,6 +436,20 @@ export const api = {
   /** Moves a video earlier (`by` below zero) or later among the flight's videos. */
   moveVideo: (fileId: string, by: number) => call<VideoRow[]>("video_move", { fileId, by }),
   removeVideo: (fileId: string) => call<void>("video_remove", { fileId }),
+  /** A flight's stored analysis (the newest unless `id` names one) and what is running for it. */
+  analysis: (flightId: string, id?: string) => call<AnalysisState>("flight_analysis", { flightId, id: id ?? null }),
+  /**
+   * Starts an analysis of the flight's telemetry by the aiSlang agents. Returns the job;
+   * progress arrives as `analysis://progress`, the result as `analysis://done`.
+   */
+  analyze: (flightId: string) => call<number>("flight_analyze", { flightId }),
+  /** What an analysis needs on this computer, and what of it is missing. */
+  analysisCheck: (flightId: string) => call<AnalysisSetup>("analysis_check", { flightId }),
+  /** A metric around a cited span, for the plot under a citation. */
+  analysisSeries: (flightId: string, metric: string, startS: number, endS: number) =>
+    call<AnalysisSeries>("analysis_series", { flightId, metric, startS, endS }),
+  /** Remembers the folder of the aiSlang project; `null` forgets it. Returns the folder in use. */
+  setAnalysisProject: (path: string | null) => call<string>("analysis_set_project", { path }),
 };
 
 /** Subscribes to a backend event; returns the function that ends the subscription. */

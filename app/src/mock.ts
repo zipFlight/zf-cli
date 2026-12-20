@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Sample data for working on the screens in a browser, without the desktop shell.
 // Never loaded inside the app.
-import type { EventRow, FlightDetail, FlightFilter, FlightRow, FlightSort, JobDone, Overview, VideoRow } from "./api";
+import type { AnalysisRecord, EventRow, FlightDetail, FlightFilter, FlightRow, FlightSort, JobDone, Overview, VideoRow } from "./api";
+import { SAMPLE_STAGES, sampleAnalysis, sampleSeries } from "./mockAnalysis";
 
 function track(n: number, lat: number, lon: number, size: number, turns: number): [number, number][] {
   return Array.from({ length: n }, (_, i) => {
@@ -221,6 +222,11 @@ function overview(f: FlightRow, signals: string[], buckets: number): Overview {
   return { t_s, signals: Object.fromEntries(signals.filter((s) => s in shape).map((s) => [s, t_s.map((_, i) => shape[s](i / n))])) };
 }
 
+/** Analyses made in this session, newest first, by flight. */
+const analyses: Record<string, AnalysisRecord[]> = {};
+/** How long one round of the made-up analysis takes; the landing page's tour shortens it. */
+const analysisStepMs = 900;
+
 const listeners: Record<string, ((payload: unknown) => void)[]> = {};
 const emit = (name: string, payload: unknown) => (listeners[name] ?? []).forEach((h) => h(payload));
 
@@ -378,6 +384,43 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       if (args.driftPpm != null) v.drift_ppm = Number(args.driftPpm);
       layOut(videos[v.flight_id]);
       return v;
+    }
+    case "flight_analysis": {
+      const stored = analyses[String(args.flightId)] ?? [];
+      const record = (args.id ? stored.find((r) => r.id === args.id) : stored[0]) ?? null;
+      return { ids: stored.map((r) => r.id), record, running: null };
+    }
+    case "analysis_check":
+      return { project: "/home/you/zipflight/analysis", aislang: "aislang 0.5.0", problems: [] };
+    case "analysis_set_project":
+      return String(args.path ?? "/home/you/zipflight/analysis");
+    case "analysis_series":
+      return sampleSeries(String(args.metric), Number(args.startS), Number(args.endS), find().duration_s);
+    case "flight_analyze": {
+      // The specialists finish three at a time, then the Analyzer; all of it made up.
+      const f = find();
+      const job = 6;
+      const stages = SAMPLE_STAGES.map((s) => ({ ...s, state: "waiting", note: null as string | null }));
+      const tell = () => emit("analysis://progress", { job_id: job, flight_id: f.flight_id, stages: stages.map((s) => ({ ...s })) });
+      const step = analysisStepMs;
+      stages.forEach((s, i) => {
+        const last = i === stages.length - 1;
+        const begin = last ? step * 4.2 : step * (Math.floor(i / 3) + 0.1);
+        const end = last ? step * 6 : step * (Math.floor(i / 3) + 0.7 + (i % 3) * 0.15);
+        setTimeout(() => { s.state = "running"; s.note = last ? "weighing the eight reports" : "reading the digest"; tell(); }, begin);
+        setTimeout(() => { s.state = "done"; s.note = null; tell(); }, end);
+      });
+      setTimeout(() => {
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const day = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}`;
+        const time = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`;
+        const record = sampleAnalysis(f.flight_id, f.duration_s, `${day.replaceAll("-", "")}T${time.replaceAll(":", "")}Z`, `${day} ${time}`);
+        (analyses[f.flight_id] ??= []).unshift(record);
+        emit("analysis://done", { job_id: job, flight_id: f.flight_id, record, cancelled: false, error: null });
+      }, step * 6.2);
+      setTimeout(tell, 0);
+      return job;
     }
     case "flight_export_mcap": {
       for (let i = 0; i <= 10; i++) {

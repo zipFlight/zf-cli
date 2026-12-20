@@ -40,6 +40,7 @@ an older build get files that newer builds add.
 | `crates/zf-sync`, `zf-render` | Placeholders for later milestones |
 | `crates/zf-cli` | `zf` command-line tool (`probe`, `inspect`, `import`, `list`, `verify`, `remove`, `video`) |
 | `app/` | Desktop app: Tauri 2 shell in `app/src-tauri`, React frontend in `app/src` |
+| `analysis/` | The agents that analyse a flight's telemetry, as an [aiSlang](https://aislang.org) project; see [analysis/README.md](analysis/README.md) |
 | `spikes/` | M0 experiments, a separate Cargo workspace |
 | `tools/` | [ap2mcap.py](tools/README.md), the ArduPilot-to-MCAP converter |
 | `docs/` | Design documents and decisions |
@@ -67,6 +68,20 @@ Installers (`.deb` and AppImage on Linux) carry their own ffmpeg. Build it once,
 ```bash
 tools/build-ffmpeg.sh           # 10 to 30 minutes; needs git, a C compiler, make, nasm, pkg-config
 cd app && npm run bundle        # writes THIRD-PARTY-NOTICES.md, then target/release/bundle/
+```
+
+## Flight analysis
+
+Optional, and the only part that uses the network: language-model agents read a flight's telemetry
+in eight groups and report what went wrong, why, and what to change, with every statement tied to
+the part of the log it rests on and checked against it. It needs aiSlang, Docker and a model
+provider's key; [analysis/README.md](analysis/README.md) has the steps. In the app it is the
+Analysis tab beside the replay; on the command line:
+
+```
+zf analyze --library ~/ZipFlight <flight id>             # run and print the report
+zf analyze --library ~/ZipFlight <flight id> --check     # what stands in the way of a run
+zf analyze --library ~/ZipFlight <flight id> --stand-in  # the whole path without a model
 ```
 
 ## Documents

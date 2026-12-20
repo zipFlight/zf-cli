@@ -158,6 +158,48 @@ enum Command {
         /// Flight id, as shown by `zf list`.
         flight: String,
     },
+    /// Analyse a flight's telemetry with the AI agents of the aiSlang project in `analysis/`.
+    Analyze {
+        #[arg(long, env = "ZF_LIBRARY")]
+        library: PathBuf,
+        /// The folder of the aiSlang project. Default: ZF_ANALYSIS_DIR, else `analysis` in the
+        /// source tree this program was built from.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Only these groups of telemetry, separated by commas. Default: all.
+        #[arg(long, value_delimiter = ',')]
+        groups: Vec<String>,
+        /// How many specialist agents run at once.
+        #[arg(long, default_value_t = 3)]
+        parallel: usize,
+        /// Use a stand-in for the agents that needs no model: it lists crossed limits and
+        /// reasons about nothing. For trying everything else.
+        #[arg(long)]
+        stand_in: bool,
+        /// Print what each specialist would be sent, and send nothing.
+        #[arg(long)]
+        requests: bool,
+        /// Only check whether an analysis could run: aiSlang, its model proxy, the telemetry
+        /// server's image.
+        #[arg(long)]
+        check: bool,
+        /// Print the flight's last stored analysis instead of making a new one.
+        #[arg(long)]
+        show: bool,
+        /// Print the stored record as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Flight id, as shown by `zf list`.
+        #[arg(required_unless_present = "check", default_value = "")]
+        flight: String,
+    },
+    /// Serve a library's telemetry to AI agents over the Model Context Protocol, on standard
+    /// input and output. Read-only; safe beside the running app.
+    McpServe {
+        /// The library folder.
+        #[arg(env = "ZF_LIBRARY")]
+        library: PathBuf,
+    },
     /// List the vehicles of a library.
     Vehicles {
         #[arg(long, env = "ZF_LIBRARY")]
@@ -302,6 +344,30 @@ fn main() -> ExitCode {
             output,
             flight,
         } => report(mcap(&library, &flight, videos, !no_log, &output)),
+        Command::Analyze {
+            library,
+            project,
+            groups,
+            parallel,
+            stand_in,
+            requests,
+            check,
+            show,
+            json,
+            flight,
+        } => report(analyze(&Analyze {
+            library: &library,
+            flight: &flight,
+            project: project.as_deref(),
+            groups,
+            parallel,
+            stand_in,
+            requests,
+            check,
+            show,
+            json,
+        })),
+        Command::McpServe { library } => report(mcp_serve(&library)),
         Command::Vehicles { library } => report(vehicles(&library)),
         Command::Configs { library, vehicle } => report(configs(&library, &vehicle)),
         Command::Diff {
@@ -328,6 +394,246 @@ fn main() -> ExitCode {
 }
 
 /// Turns a command result into an exit code. `Ok(false)` means "ran, but found problems".
+/// Where the aiSlang project of the analysis lies: `ZF_ANALYSIS_DIR`, or the `analysis`
+/// folder of the source tree this program was built from.
+fn analysis_project(given: Option<&Path>) -> PathBuf {
+    given
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("ZF_ANALYSIS_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../analysis"))
+}
+
+struct Analyze<'a> {
+    library: &'a Path,
+    flight: &'a str,
+    project: Option<&'a Path>,
+    groups: Vec<String>,
+    parallel: usize,
+    stand_in: bool,
+    requests: bool,
+    check: bool,
+    show: bool,
+    json: bool,
+}
+
+fn analyze(a: &Analyze) -> zf_store::Result<bool> {
+    use zf_store::analysis::{self, AgentRunner};
+    let project = analysis_project(a.project);
+    let runner = analysis::AislangRunner::new(&project);
+    if a.check {
+        // With the flight's files prepared, the check can ask the telemetry server about it.
+        let flight_id = Library::open(a.library)?
+            .plan_analysis(a.flight, &analysis::AnalysisOptions::default())?
+            .flight_id;
+        let problems = runner.preflight(Some((a.library, &flight_id)));
+        for problem in &problems {
+            println!("- {problem}");
+        }
+        if problems.is_empty() {
+            println!(
+                "Nothing stands in the way: {} with the project in {}.",
+                runner.version().unwrap_or_default(),
+                project.display()
+            );
+        }
+        return Ok(problems.is_empty());
+    }
+    let lib = Library::open(a.library)?;
+    if a.show {
+        let dir = lib.flight_dir(a.flight)?;
+        return Ok(match analysis::load_record(&dir, None)? {
+            Some(record) => {
+                print_record(&record, a.json);
+                true
+            }
+            None => {
+                eprintln!("{} has not been analysed yet", a.flight);
+                false
+            }
+        });
+    }
+    let options = analysis::AnalysisOptions {
+        groups: a.groups.clone(),
+        parallel: a.parallel,
+    };
+    let plan = lib.plan_analysis(a.flight, &options)?;
+    if a.requests {
+        // What each agent would be sent, without sending it.
+        let flight = analysis::FlightData::open(&plan.flight_dir)?;
+        for group in &plan.groups {
+            let digest = analysis::groups::digest(&flight, group)?;
+            println!("{}", analysis::group_request(&plan, group, &digest));
+        }
+        return Ok(true);
+    }
+    // The catalog is not needed any more; the app may have the library open meanwhile.
+    drop(lib);
+    let cancel = CancelToken::new();
+    let mut progress = |p: analysis::Progress| match p.note {
+        Some(note) => eprintln!("{:>10}  {:7}  {note}", p.stage, p.state),
+        None => eprintln!("{:>10}  {}", p.stage, p.state),
+    };
+    let record = if a.stand_in {
+        analysis::run_analysis(&plan, &analysis::MockRunner, &mut progress, &cancel)?
+    } else {
+        let problems = runner.preflight(Some((a.library, &plan.flight_id)));
+        if !problems.is_empty() {
+            for problem in &problems {
+                eprintln!("- {problem}");
+            }
+            return Ok(false);
+        }
+        runner.link_library(a.library)?;
+        eprintln!("{}", runner.describe());
+        analysis::run_analysis(&plan, &runner, &mut progress, &cancel)?
+    };
+    print_record(&record, a.json);
+    Ok(record.report.is_some())
+}
+
+fn print_record(record: &zf_store::analysis::AnalysisRecord, json: bool) {
+    use zf_store::analysis::Statement;
+    if json {
+        println!("{}", serde_json::to_string_pretty(record).expect("json"));
+        return;
+    }
+    let clock = zf_store::analysis::tools::clock;
+    let statements = |title: &str, list: &[Statement]| {
+        if list.is_empty() {
+            return;
+        }
+        println!("\n{title}");
+        for s in list {
+            println!("  - {}", s.statement);
+            for c in &s.citations {
+                let mark = match &c.checked {
+                    Some(k) if k.ok => "ok ",
+                    Some(_) => "NOT",
+                    None => "?  ",
+                };
+                let what = match c.kind.as_deref() {
+                    Some("param") => format!(
+                        "{} = {}",
+                        c.name.as_deref().unwrap_or("?"),
+                        c.value.map_or("?".into(), |v| v.to_string())
+                    ),
+                    Some("event") => format!(
+                        "event \"{}\" at {}",
+                        c.text.as_deref().unwrap_or(""),
+                        c.start_s.map_or("?".into(), clock)
+                    ),
+                    _ => format!(
+                        "{} {} to {} {} from {} to {}",
+                        c.metric.as_deref().unwrap_or("?"),
+                        c.min.map_or("?".into(), |v| v.to_string()),
+                        c.max.map_or("?".into(), |v| v.to_string()),
+                        c.unit.as_deref().unwrap_or(""),
+                        c.start_s.map_or("?".into(), clock),
+                        c.end_s.map_or("?".into(), clock)
+                    ),
+                };
+                println!(
+                    "      [{mark}] {what}{}",
+                    c.checked
+                        .as_ref()
+                        .filter(|k| !k.ok)
+                        .map(|k| format!("  ({})", k.note))
+                        .unwrap_or_default()
+                );
+            }
+        }
+    };
+    println!(
+        "analysis {} of flight {}: {} in {:.0} s, {} of {} citations confirmed by the log",
+        record.id,
+        record.flight_id,
+        record.status,
+        record.seconds,
+        record.citations.confirmed,
+        record.citations.total
+    );
+    for g in &record.groups {
+        match (&g.report, &g.error) {
+            (Some(r), _) => println!(
+                "  {:<11} {:<18} {} findings, {}/{} citations confirmed{}",
+                g.group,
+                r.status,
+                r.findings.len(),
+                g.citations.confirmed,
+                g.citations.total,
+                if g.repaired {
+                    ", second turn needed"
+                } else {
+                    ""
+                }
+            ),
+            (None, error) => println!(
+                "  {:<11} failed: {}",
+                g.group,
+                error.as_deref().unwrap_or("no reason recorded")
+            ),
+        }
+    }
+    if let Some(error) = &record.error {
+        println!("\n{error}");
+    }
+    let Some(report) = &record.report else {
+        return;
+    };
+    println!("\n{} ({})", report.headline, report.verdict);
+    statements("1. The problem", &report.problem);
+    statements("2. How it shows", &report.manifestation);
+    statements("3. Root cause", &report.root_cause);
+    println!(
+        "\n4. Previous recommendation: {}",
+        if report.previous_recommendation.provided {
+            report.previous_recommendation.outcome.as_str()
+        } else {
+            "none was given"
+        }
+    );
+    statements("", &report.previous_recommendation.statements);
+    if !report.recommendations.is_empty() {
+        println!("\n5. Recommendation");
+        for r in &report.recommendations {
+            println!("  - {}", r.action);
+            for p in &r.params {
+                println!(
+                    "      {}: {} -> {}",
+                    p.name,
+                    p.from.map_or("?".into(), |v| v.to_string()),
+                    p.to.map_or("?".into(), |v| v.to_string())
+                );
+            }
+            if !r.rationale.is_empty() {
+                println!("      why: {}", r.rationale);
+            }
+            if let Some(verify) = &r.verify {
+                println!("      check next flight: {verify}");
+            }
+        }
+    }
+    statements("Other findings", &report.other_findings);
+    if !report.data_gaps.is_empty() {
+        println!("\nWhat the log could not show");
+        for gap in &report.data_gaps {
+            println!("  - {gap}");
+        }
+    }
+}
+
+fn mcp_serve(library: &Path) -> zf_store::Result<bool> {
+    if !library.join("flights").is_dir() {
+        return Err(zf_store::StoreError::Invalid(format!(
+            "{} is not a ZipFlight library",
+            library.display()
+        )));
+    }
+    let stdin = std::io::stdin();
+    zf_store::analysis::mcp::serve(library, stdin.lock(), std::io::stdout())?;
+    Ok(true)
+}
+
 fn report(result: zf_store::Result<bool>) -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,

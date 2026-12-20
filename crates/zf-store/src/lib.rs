@@ -2,6 +2,7 @@
 //! The ZipFlight library: a plain folder with one DuckDB catalog, per-flight Parquet telemetry
 //! and the original files. See docs/LLD.md sections 2 to 4 and 7.
 
+pub mod analysis;
 pub mod canonical;
 pub mod catalog;
 pub mod dates;

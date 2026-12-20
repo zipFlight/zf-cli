@@ -11,6 +11,8 @@ pub use zf_model as model;
 
 mod fft;
 
+pub use fft::amplitude_spectrum;
+
 /// Where a probe signal fits on a reference signal.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Match {

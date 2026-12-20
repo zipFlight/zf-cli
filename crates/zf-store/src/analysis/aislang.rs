@@ -203,11 +203,11 @@ impl AislangRunner {
                 ))
             }
             None => {
-                let said: String = String::from_utf8_lossy(&out.stderr)
-                    .trim()
-                    .chars()
-                    .take(300)
-                    .collect();
+                let said = String::from_utf8_lossy(&out.stderr);
+                if said.contains("mount source path") {
+                    return Some(unreachable_library(&library));
+                }
+                let said: String = said.trim().chars().take(300).collect();
                 Some(format!(
                     "The telemetry server's image {MCP_IMAGE} does not answer ({said}). {rebuild}"
                 ))
@@ -230,6 +230,52 @@ fn reachable(url: &str) -> bool {
         .ok()
         .and_then(|mut all| all.next())
         .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+}
+
+/// The folders from the root down to `path`, itself included, that do not let other users
+/// pass. Docker's daemon mounts the library as root, and a network share treats root as one
+/// of the others.
+fn closed_to_others(path: &Path) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut closed: Vec<PathBuf> = path
+            .ancestors()
+            .filter(|dir| dir.parent().is_some())
+            .filter(|dir| {
+                std::fs::metadata(dir)
+                    .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o001 == 0)
+            })
+            .map(Path::to_path_buf)
+            .collect();
+        closed.reverse();
+        closed
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Vec::new()
+    }
+}
+
+/// What to tell the user when Docker cannot mount the library into the telemetry server.
+fn unreachable_library(library: &Path) -> String {
+    let closed = closed_to_others(library);
+    let mut text = format!(
+        "Docker cannot reach the flight library {}. Its daemon mounts the folder as root, and a network share treats root as any other user.",
+        library.display()
+    );
+    if closed.is_empty() {
+        text.push_str(" Keep the library where Docker can read it.");
+    } else {
+        let list: Vec<String> = closed.iter().map(|d| d.display().to_string()).collect();
+        text.push_str(&format!(
+            " These folders do not let other users pass: {}. Either open them (`chmod o+x {}`: others may then pass through, not list them), or move the library to a folder Docker can reach.",
+            list.join(", "),
+            list.join(" ")
+        ));
+    }
+    text
 }
 
 /// The reply of the last step in the transcript `aislang_run_pipeline` returns.
@@ -487,6 +533,38 @@ done
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_closed_to_others_are_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("zf-closed-{}", std::process::id()));
+        let library = dir.join("home/library");
+        std::fs::create_dir_all(&library).unwrap();
+        let mode = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(&dir, 0o755);
+        mode(&library, 0o755);
+        mode(&dir.join("home"), 0o750);
+        // Only what is under the test's own folder: the temporary folder may be closed itself.
+        let inside = |library: &std::path::Path| -> Vec<std::path::PathBuf> {
+            super::closed_to_others(library)
+                .into_iter()
+                .filter(|d| d.starts_with(&dir))
+                .collect()
+        };
+        assert_eq!(inside(&library), vec![dir.join("home")]);
+        let text = super::unreachable_library(&library);
+        assert!(text.contains("chmod o+x"), "{text}");
+        assert!(
+            text.contains(&dir.join("home").display().to_string()),
+            "{text}"
+        );
+        mode(&dir.join("home"), 0o751);
+        assert!(inside(&library).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

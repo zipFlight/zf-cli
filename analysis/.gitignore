@@ -3,6 +3,7 @@
 # Written by aislang plan/apply.
 .aislang/
 .no-library/
+.stack/
 .env
 .env.example
 litellm_config.yaml

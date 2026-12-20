@@ -67,6 +67,13 @@ A run takes a few minutes and costs roughly 0.2 to 0.5 USD with the models in
 
 Things to know:
 
+- **Docker reads two things as root**: the stack's configuration (in `.stack/` here, a copy of
+  the project that `./stack.sh up` makes) and the flight library, which the telemetry server
+  gets as a read-only mount. On a network share root usually counts as "others", so every
+  folder down to them must let others pass (`chmod o+x`), or Docker fails with "error while
+  creating mount source path ... permission denied". `./stack.sh up` names the folders that
+  do not; `./stack.sh check` tries the library mount. `ZF_ANALYSIS_STACK` puts the stack's
+  files elsewhere.
 - **One stack per machine.** aiSlang's LiteLLM proxy takes port 4000, and its model names are
   this project's. If another aiSlang project's stack is up, stop it first (`aislang destroy .`
   there), or the agents here get "model not found". `AISLANG_LITELLM_URL` points ZipFlight at a

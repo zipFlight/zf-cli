@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zipflight.org/schemas/analysis/analysis_report.schema.json",
+  "title": "AnalysisReport",
+  "description": "What the Analyzer answers about the flight: the problem, how it shows, its root cause, the outcome of the previous recommendation, and a new recommendation. Statements and citations as in GroupReport.",
+  "type": "object",
+  "required": ["verdict", "headline", "problem", "manifestation", "root_cause", "previous_recommendation", "recommendations"],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": { "enum": ["problem_found", "no_problem", "inconclusive"] },
+    "headline": { "type": "string", "description": "One sentence a pilot understands: what is wrong, or that nothing is." },
+    "problem": { "type": "array", "items": { "$ref": "group_report.schema.json#/$defs/statement" }, "description": "1. What the problem is." },
+    "manifestation": { "type": "array", "items": { "$ref": "group_report.schema.json#/$defs/statement" }, "description": "2. How it shows in the flight, in time order." },
+    "root_cause": { "type": "array", "items": { "$ref": "group_report.schema.json#/$defs/statement" }, "description": "3. Why it happens. Give `confidence` on each statement; name the alternatives you ruled out and what ruled them out." },
+    "previous_recommendation": {
+      "type": "object",
+      "required": ["provided", "outcome"],
+      "additionalProperties": false,
+      "description": "4. Whether the recommendation of the previous analysis worked.",
+      "properties": {
+        "provided": { "type": "boolean", "description": "False when the request carried no previous recommendation." },
+        "outcome": { "enum": ["resolved", "partly_resolved", "not_resolved", "not_applied", "cannot_tell", "none"] },
+        "statements": { "type": "array", "items": { "$ref": "group_report.schema.json#/$defs/statement" } }
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "description": "5. What to do, most important first. Empty when nothing is wrong or the previous recommendation resolved it.",
+      "items": {
+        "type": "object",
+        "required": ["action", "rationale"],
+        "additionalProperties": false,
+        "properties": {
+          "action": { "type": "string", "description": "What to do, concretely." },
+          "kind": { "enum": ["parameter", "hardware", "test_flight", "logging", "procedure"] },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "to"],
+              "additionalProperties": false,
+              "properties": { "name": { "type": "string" }, "from": { "type": ["number", "null"] }, "to": { "type": "number" } }
+            }
+          },
+          "rationale": { "type": "string" },
+          "verify": { "type": "string", "description": "What the next flight's log must show if it worked, with the metric and the level." },
+          "citations": { "type": "array", "items": { "$ref": "group_report.schema.json#/$defs/citation" } }
+        }
+      }
+    },
+    "other_findings": { "type": "array", "items": { "$ref": "group_report.schema.json#/$defs/statement" }, "description": "Real but unrelated to the main problem." },
+    "data_gaps": { "type": "array", "items": { "type": "string" } }
+  },
+  "examples": [
+    {
+      "verdict": "problem_found",
+      "headline": "The compass disagrees with the rest of the navigation for most of the flight, which makes the autopilot switch estimators and declare EKF failsafes.",
+      "problem": [
+        {
+          "statement": "The EKF's compass innovation test ratio is far above its limit of 1 for almost a minute.",
+          "citations": [
+            { "kind": "metric", "metric": "XKF4.SM", "min": 6.65, "max": 8.81, "start_s": 141.1, "end_s": 194 }
+          ],
+          "severity": "high",
+          "confidence": "high"
+        }
+      ],
+      "manifestation": [
+        {
+          "statement": "The autopilot declared an EKF failsafe nine minutes into the flight.",
+          "citations": [
+            { "kind": "event", "text": "EKF failsafe", "start_s": 545.8 }
+          ],
+          "severity": "high",
+          "confidence": "high"
+        }
+      ],
+      "root_cause": [
+        {
+          "statement": "The measured magnetic field is several times stronger than the Earth's, which points at a magnet or a current-carrying wire close to the compass rather than at tuning.",
+          "citations": [
+            { "kind": "metric", "metric": "DRV.MagField", "min": 2591, "max": 3429, "unit": "mGauss", "start_s": 57, "end_s": 1200 }
+          ],
+          "confidence": "medium"
+        }
+      ],
+      "previous_recommendation": { "provided": false, "outcome": "none", "statements": [] },
+      "recommendations": [
+        {
+          "action": "Move the GPS and compass module away from the battery leads and the camera, then repeat the compass calibration.",
+          "kind": "hardware",
+          "params": [],
+          "rationale": "A field this strong and this steady comes from the airframe itself.",
+          "verify": "DRV.MagField between 185 and 875 mGauss and XKF4.SM below 0.5 for the whole flight.",
+          "citations": []
+        }
+      ],
+      "other_findings": [],
+      "data_gaps": ["Attitude is logged at 8 Hz: oscillation faster than 4 Hz cannot be seen."]
+    }
+  ]
+}

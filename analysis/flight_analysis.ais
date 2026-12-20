@@ -1,0 +1,92 @@
+## flight_analysis.ais — the agents that analyse one flight's telemetry for ZipFlight.
+##
+## ZipFlight is the driver, aiSlang the reasoning (the same split as in aisAppBuilder):
+##
+##   1. ZipFlight prepares a digest of every group of telemetry and asks one specialist agent per
+##      group, several at a time. A specialist sees its own group only and may look closer through
+##      the telemetry server below.
+##   2. ZipFlight checks every citation of every reply against the log.
+##   3. ZipFlight hands the checked reports to `analyzer`, whose context so holds summaries only.
+##
+## One agent turn is one call of `aislang_run_pipeline(source_path=<this file>, pattern_label=<agent>,
+## user_input=<request JSON>)` over `aislang mcp-serve --stdio`. Fan-out and fan-in are the driver's:
+## the language has pipelines, loops and branches, and none of them gathers parallel results.
+##
+## Replies are ONE JSON object each (schemas/*.schema.json). The runtime does not enforce a reply
+## schema (GAPS G-L1/G-L15 of aisAppBuilder), so the prompts carry it and ZipFlight validates, with
+## one repair turn.
+##
+##   ./stack.sh image    # the telemetry server's container image, from your `zf`
+##   ./stack.sh up       # LiteLLM stack (needs ANTHROPIC_API_KEY in .env), with max_tokens patched in
+##   ./stack.sh check <library> <flight id>
+##   zf analyze --library ~/ZipFlight <flight id>
+
+project "zipflight_analysis" {
+  ## One run is one agent turn here. A specialist turn costs cents; the cap is far above that on
+  ## purpose: the runtime checks it AFTER the provider call and discards a reply that went over.
+  budget {
+    hard_cap_per_day = $20
+    hard_cap_per_run = $2
+    optimize_for     = quality
+  }
+
+  ## Specialists read a digest of about 10k tokens and may make a handful of tool calls: a small,
+  ## fast model. Raise `prefer` to a larger model here if their findings are too shallow.
+  model "specialist" {
+    requires    = [chat, tool_use, structured_output]
+    context_min = 100k
+    prefer      = [anthropic.claude_haiku_5_5]
+    fallback    = [anthropic.claude_haiku_4_5]
+  }
+
+  ## The Analyzer does the causal reasoning over all reports.
+  ## TODO(catalog): prefer the current Sonnet/Opus generation once the catalog carries it.
+  model "lead" {
+    requires    = [chat, tool_use, structured_output]
+    context_min = 100k
+    prefer      = [anthropic.claude_sonnet_4_6]
+    fallback    = [anthropic.claude_opus_4_7]
+  }
+
+  ## ZipFlight's own MCP server: `zf mcp-serve`, read-only statistics over a library's telemetry.
+  ## The runtime starts it as `docker run -i --rm -v <mount>:/data:ro <image> /data`.
+  ## `./library` is a link to the library folder; ZipFlight points it at the open library before
+  ## every run (`./stack.sh link <library>` does the same by hand).
+  ## The image is built on this machine (`./stack.sh image`) and never pushed: the registry part
+  ## of its name is there because aiSlang wants one.
+  mcp_server "zipflight" {
+    image = "zipflight.local/zf-mcp:local"
+    mount = "./library"
+  }
+
+  ## ── Specialists: one per group of telemetry (crates/zf-store/src/analysis/groups.rs) ──────────
+  prompt "power_sys"      { file = "./prompts/power.md"       version = "0.1.0" }
+  prompt "vibration_sys"  { file = "./prompts/vibration.md"   version = "0.1.0" }
+  prompt "motors_sys"     { file = "./prompts/motors.md"      version = "0.1.0" }
+  prompt "control_sys"    { file = "./prompts/control.md"     version = "0.1.0" }
+  prompt "estimation_sys" { file = "./prompts/estimation.md"  version = "0.1.0" }
+  prompt "pilot_sys"      { file = "./prompts/pilot.md"       version = "0.1.0" }
+  prompt "system_sys"     { file = "./prompts/system.md"      version = "0.1.0" }
+  prompt "config_sys"     { file = "./prompts/config.md"      version = "0.1.0" }
+  prompt "analyzer_sys"   { file = "./prompts/analyzer.md"    version = "0.1.0" }
+
+  agent "power"      { model = model.specialist  system_prompt = prompt.power_sys       tools = [mcp_server.zipflight] }
+  agent "vibration"  { model = model.specialist  system_prompt = prompt.vibration_sys   tools = [mcp_server.zipflight] }
+  agent "motors"     { model = model.specialist  system_prompt = prompt.motors_sys      tools = [mcp_server.zipflight] }
+  agent "control"    { model = model.specialist  system_prompt = prompt.control_sys     tools = [mcp_server.zipflight] }
+  agent "estimation" { model = model.specialist  system_prompt = prompt.estimation_sys  tools = [mcp_server.zipflight] }
+  agent "pilot"      { model = model.specialist  system_prompt = prompt.pilot_sys       tools = [mcp_server.zipflight] }
+  agent "system"     { model = model.specialist  system_prompt = prompt.system_sys      tools = [mcp_server.zipflight] }
+  agent "config"     { model = model.specialist  system_prompt = prompt.config_sys      tools = [mcp_server.zipflight] }
+
+  ## ── The Analyzer: gets the checked group reports, answers with the AnalysisReport ─────────────
+  agent "analyzer"   { model = model.lead        system_prompt = prompt.analyzer_sys    tools = [mcp_server.zipflight] }
+
+  deploy "local" {
+    target = compose
+    expose {
+      port   = 8080
+      web_ui = false
+    }
+  }
+}

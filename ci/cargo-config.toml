@@ -1,0 +1,14 @@
+# Copy this file to .cargo/config.toml at the top of the repository (that folder cannot be
+# written from the assistant's side):  mkdir -p .cargo && cp ci/cargo-config.toml .cargo/config.toml
+#
+# Windows programs carry the C and C++ runtime inside them.
+#
+# Built the usual way, the app and `zf` need the Visual C++ runtime (VCRUNTIME140.dll,
+# VCRUNTIME140_1.dll, MSVCP140.dll) to be installed. Many Windows systems have it because
+# some other program brought it along; a fresh one does not, and the programs then stop with
+# "... was not found". With this setting Rust links the runtime statically, and so does the
+# C++ code built on the way (DuckDB). Other systems are not affected.
+#
+# tools/check-windows-programs.py checks the result in the release pipeline.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -106,6 +106,10 @@ jobs:
         working-directory: app
       - name: Build zf
         run: cargo build --release -p zf-cli
+      # A fresh Windows has no Visual C++ runtime: the programs must carry it (.cargo/config.toml).
+      - name: Programs need nothing but Windows
+        shell: bash
+        run: python tools/check-windows-programs.py target/release/zipflight-app.exe target/release/zf.exe app/src-tauri/binaries/*.exe
       - name: Collect
         shell: bash
         run: |

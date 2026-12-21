@@ -3,6 +3,7 @@
     "externalBin": ["binaries/zipflight-ffmpeg", "binaries/zipflight-ffprobe"],
     "resources": {
       "../../LICENSE": "LICENSE",
+      "../../PRIVACY.md": "PRIVACY.md",
       "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
       "../../licenses/GPL-3.0.txt": "licenses/GPL-3.0.txt",
       "binaries/FFMPEG-BUILD.txt": "FFMPEG-BUILD.txt"

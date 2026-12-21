@@ -637,3 +637,11 @@ select.quiet:hover, select.quiet:focus { background: var(--hover); }
   .side-analysis { position: static; }
   .side-body:has(.side-analysis) .side-plots { display: none; }
 }
+
+/* The privacy statement in Settings: a page to read. */
+.privacy { max-width: 44rem; line-height: 1.55; }
+.privacy h3 { margin-top: 1.6rem; }
+.privacy h4 { margin: 1.1rem 0 0.3rem; font-size: 0.95rem; }
+.privacy ul { padding-left: 1.2rem; }
+.privacy li { margin: 0.3rem 0; }
+.privacy a { color: var(--series); }

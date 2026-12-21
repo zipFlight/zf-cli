@@ -628,8 +628,8 @@ under 100 ms for 5,000 flights.
 
 An analysis says what is wrong in a flight, how it shows, why, whether the previous recommendation
 worked, and what to do. It is made by language-model agents, defined as an aiSlang project in
-`analysis/`. ZipFlight is the driver; aiSlang runs the agents. Nothing else in ZipFlight uses the
-network.
+`analysis/`. ZipFlight is the driver; aiSlang runs the agents. Besides the optional street map,
+nothing else in ZipFlight uses the network (see `PRIVACY.md`).
 
 **Why agents in groups.** A log does not fit a model's context, and a model that has spent its
 context on raw numbers reasons poorly. So eight specialists each see one group of telemetry, and

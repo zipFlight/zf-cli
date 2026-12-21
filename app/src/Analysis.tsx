@@ -528,8 +528,9 @@ export default function AnalysisPanel(props: { flightId: string; duration: numbe
             what to change. Every statement points at the part of the log it rests on.
           </p>
           <p className="muted small">
-            It is the one thing in ZipFlight that uses the internet: statistics of this flight's telemetry go to the
-            model provider set up in the aiSlang project. A run takes a few minutes and costs a fraction of a dollar there.
+            This uses the internet: statistics of this flight's telemetry, and what the agents ask for while they
+            work, go to the model provider set up in the aiSlang project. A run takes a few minutes and costs a
+            fraction of a dollar there.
           </p>
           <p><button className="primary" onClick={start} disabled={busy}>{busy ? "Starting…" : "Analyse this flight"}</button></p>
         </div>

@@ -5,10 +5,11 @@ import { api, errorText, inDesktopApp, pickFolder, setLibraryRoot, type AppInfo,
 import { UNIT_CHOICES, currentUnits, duration, setUnits, type Units } from "./format";
 import Vehicles from "./Vehicles";
 import Library from "./Library";
+import Privacy from "./Privacy";
 import { applyTheme, storedTheme, type Theme } from "./theme";
 import VideoTest from "./VideoTest";
 
-type Screen = "library" | "vehicles" | "settings" | "video";
+type Screen = "library" | "vehicles" | "settings" | "video" | "privacy";
 
 function useStored(key: string, initial: boolean): [boolean, (v: boolean) => void] {
   const [value, setValue] = useState(() => {
@@ -153,12 +154,17 @@ export default function App() {
         <div className="page"><VideoTest /></div>
       ) : screen === "vehicles" && library ? (
         <Vehicles onChanged={refresh} onShowFlights={(vehicle_id, config_id) => { setStartFilter({ vehicle_id, config_id }); setScreen("library"); }} />
+      ) : screen === "privacy" ? (
+        <Privacy onBack={() => setScreen("settings")} />
       ) : screen === "settings" || library === null ? (
         <div className="page">
           {library === null ? (
             <>
               <h2>Where should your flights live?</h2>
-              <p>ZipFlight keeps everything in one folder on this computer. Nothing is sent anywhere.</p>
+              <p>
+                ZipFlight keeps everything in one folder on this computer. Nothing is sent anywhere.{" "}
+                <button className="link" onClick={() => setScreen("privacy")}>Privacy</button>
+              </p>
             </>
           ) : <h2>Settings</h2>}
           {chooser}
@@ -227,6 +233,7 @@ export default function App() {
               <h3>About</h3>
               <p className="muted small">
                 {info ? `${info.name} ${info.version} · ${info.license}` : ""} · library format {library.schema_version}
+                {" · "}<button className="link" onClick={() => setScreen("privacy")}>Privacy</button>
                 {" · "}<button className="link" onClick={() => setScreen("video")}>Video playback test</button>
               </p>
             </>

@@ -72,7 +72,8 @@ cd app && npm run bundle        # writes THIRD-PARTY-NOTICES.md, then target/rel
 
 ## Flight analysis
 
-Optional, and the only part that uses the network: language-model agents read a flight's telemetry
+Optional, and one of the two things that use the network (the other is the street map, off by
+default; see [PRIVACY.md](PRIVACY.md)): language-model agents read a flight's telemetry
 in eight groups and report what went wrong, why, and what to change, with every statement tied to
 the part of the log it rests on and checked against it. It needs aiSlang, Docker and a model
 provider's key; [analysis/README.md](analysis/README.md) has the steps. In the app it is the
@@ -92,6 +93,7 @@ zf analyze --library ~/ZipFlight <flight id> --stand-in  # the whole path withou
 | [docs/LLD.md](docs/LLD.md) | Repository layout, catalog schema, parsers, sync, IPC contract, export pipeline |
 | [docs/MVP_PLAN.md](docs/MVP_PLAN.md) | Milestones, acceptance criteria, decisions |
 | [docs/decisions/](docs/decisions/) | Results of the M0 spikes |
+| [PRIVACY.md](PRIVACY.md) | What the app, the website and the project do with data. The app shows this file under Settings, and the website's page is made from it |
 
 ## Licence
 

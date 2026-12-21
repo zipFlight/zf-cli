@@ -12,5 +12,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**"] },
+    // The privacy statement is one file at the top of the repository, shown in Settings.
+    fs: { allow: [".."] },
   },
 });

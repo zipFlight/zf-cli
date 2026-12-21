@@ -85,8 +85,8 @@ Things to know:
 - **`./library`** is a link to the flight library, which the project mounts into the telemetry
   server. ZipFlight sets it before each run.
 - **Your telemetry goes to the model provider.** The digests and whatever the agents fetch
-  hold flight data, including positions if an agent asks for them. Nothing else of ZipFlight
-  uses the network.
+  hold flight data, including positions if an agent asks for them. See
+  [PRIVACY.md](../PRIVACY.md).
 
 ## Changing it
 

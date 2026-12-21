@@ -15,10 +15,11 @@ zipflight/
     zf-sync/                 # audio.rs, xcorr.rs
     zf-media/                # ffprobe.rs, proxy.rs, encode.rs
     zf-render/               # widgets/, layout.rs, frame.rs
-    zf-cli/                  # import, list, export, verify
+    zf-cli/                  # import, list, export, verify, analyze, mcp-serve
   app/
     src-tauri/               # tauri.conf.json, capabilities/, src/commands/*.rs, src/jobs.rs
     src/                     # React app: routes/, components/, state/, ipc/
+  analysis/                  # aiSlang project: the agents that analyse a flight (section 14)
   tools/
     ap2mcap.py               # existing converter, kept as reference and test oracle
     check_mcap.py            # reads an exported MCAP back with the reference Python reader
@@ -545,6 +546,12 @@ screens can be worked on and screenshotted without building the app.
 | `export_video` | `flight_id`, `file_id`, `range`, `layout`, `quality`, `out_path` | `job_id` |
 | `export_mcap` | `flight_id`, `out_path` | `job_id` |
 
+| `flight_analysis` | `flight_id`, `id?` | `{ids, record, running}`: the stored analyses, one of them, a running one |
+| `flight_analyze` | `flight_id` | `job_id`; progress as `analysis://progress` (all stages each time), result as `analysis://done` |
+| `analysis_check` | `flight_id` | `{project, aislang, problems[]}`: what stands in the way of a run |
+| `analysis_series` | `flight_id`, `metric`, `start_s`, `end_s` | a metric in steps (min, mean, max), for the plot under a citation |
+| `analysis_set_project` | `path?` | the folder of the aiSlang project in use |
+
 Events from backend to frontend: `job://progress {job_id, stage, fraction, message}`,
 `job://done {job_id, result}`, `job://failed {job_id, error}`, `library://changed {flight_ids}`.
 
@@ -616,3 +623,113 @@ under 100 ms for 5,000 flights.
 - ffmpeg and ffprobe ship as Tauri sidecars, with a setting to use the system binaries instead.
 - CI: GitHub Actions matrix; `cargo fmt`, `clippy`, tests, benchmarks on Linux; release builds on tags.
 - Auto-update is out of scope for the MVP.
+
+## 14. Flight analysis (`zf-store::analysis`, `analysis/`)
+
+An analysis says what is wrong in a flight, how it shows, why, whether the previous recommendation
+worked, and what to do. It is made by language-model agents, defined as an aiSlang project in
+`analysis/`. ZipFlight is the driver; aiSlang runs the agents. Nothing else in ZipFlight uses the
+network.
+
+**Why agents in groups.** A log does not fit a model's context, and a model that has spent its
+context on raw numbers reasons poorly. So eight specialists each see one group of telemetry, and
+the Analyzer sees their reports only.
+
+| Group (agent label) | Covers |
+|---|---|
+| `power` | battery voltage and sag, the board's supply, thrust lost to low voltage |
+| `vibration` | vibration levels, clipping, IMU noise, filters |
+| `motors` | motor outputs: saturation, imbalance, hover throttle |
+| `control` | wanted against actual attitude and rates, PID terms, oscillation |
+| `estimation` | EKF innovations, compass, GPS, barometer, lane switches |
+| `pilot` | sticks, radio link, modes, arming, failsafes: commanded or not |
+| `system` | loop time, load, internal errors, dropped log data, what the logging rates can show |
+| `config` | parameters against the defaults and the described hardware |
+
+The groups, their metrics, limits and parameters are one table in `analysis/groups.rs`.
+
+**The run** (`driver.rs`, `run_analysis`):
+
+1. `Library::plan_analysis` reads what is needed from the catalog and writes
+   `<flight>/analysis/context.json` (first time stamp, events, series index, vehicle). From here on
+   the catalog is not used: the app keeps it open, and the tools below read files only.
+2. Per group a **digest** is computed (`groups::digest`): statistics over the armed time, minimum,
+   mean and maximum per window, where common limits were crossed and for how long, counters,
+   parameters with their defaults, events. 9 to 24 kB per group for a 20 minute flight. The
+   specialist gets it in its request, so most turns need no tool call.
+3. Specialists run three at a time. One agent turn is one `aislang mcp-serve --stdio` process and
+   one `aislang_run_pipeline` call with the agent's label (`aislang.rs`). aiSlang has no fan-out
+   and no agent-as-tool, so the fan-out is the driver's.
+4. A reply must be one JSON object (`GroupReport`). aiSlang enforces no reply schema, so the
+   prompts carry it, the driver parses leniently (code fences, `m:ss` times, numbers with units)
+   and asks once more when a reply does not fit.
+5. **Every citation is checked** (`report::check_citation`): the cited span, event or parameter is
+   read from the log again, and `checked {ok, note, min, max}` is written into the citation. A
+   metric citation holds when its lowest and highest value lie within what the log has in that
+   span, with a small tolerance.
+6. The Analyzer gets the task "Analyse telemetry of the flight.", the flight's description, the
+   checked group reports, and the previous recommendation; no telemetry and no hint at the problem.
+   Its `AnalysisReport` is checked the same way.
+7. The record is stored as `<flight>/analysis/<YYYYMMDDTHHMMSSZ>.json` (`AnalysisRecord`, schema
+   `zipflight.analysis/1`): status, the report, every group's report, citation counts, what ran.
+   No catalog table: a record is found by its flight's folder.
+
+**Statements and citations.** One statement, many citations:
+
+```json
+{"statement": "Vibration on the X axis exceeds the normal level between 5:19 and 5:29.",
+ "citations": [{"kind": "metric", "metric": "VIBE.VibeX", "min": 31, "max": 44, "unit": "m/s/s",
+                "start_s": 319, "end_s": 329,
+                "checked": {"ok": true, "note": "the log agrees", "min": 31.2, "max": 43.8}}]}
+```
+
+Kinds: `metric` (span, lowest and highest value), `event` (time and part of its text), `param`
+(name and value). Times are seconds since the log started, the replay's clock. The schemas the
+agents are given are `analysis/schemas/*.schema.json`; the Rust types are in `report.rs`.
+
+**The previous recommendation** is the newest stored analysis with a recommendation among earlier
+flights of the same vehicle, with the parameters that differ between that flight and this one
+(`Library::previous_recommendation`). Each recommendation carries `verify`: what the next log must
+show if it worked.
+
+**Telemetry tools and the MCP server.** `tools.rs` has nine read-only tools over a flight's Parquet
+files: `flight_overview`, `group_digest`, `metric_stats`, `metric_series`, `find_intervals`,
+`spectrum`, `correlate`, `events`, `params`. Metrics are named `TYPE.Field`, `TYPE[n].Field` for
+another instance, and `DRV.Name` for derived ones (attitude errors, motor spread and balance for
+quad X, compass field length, acceleration length). `zf mcp-serve <library>` serves them as an MCP
+server over standard input and output (`mcp.rs`, JSON-RPC written by hand, no dependency). aiSlang
+starts MCP servers as container images only, so `analysis/mcp/build-image.sh` packs the local `zf`
+into `zipflight.local/zf-mcp:local`; the project mounts `analysis/library`, a link the driver points
+at the open library before each run.
+
+**In the app.** The column beside the replay has two tabs, Plots and Analysis. The panel shows
+the stages while a run lasts, then the report: verdict, the five parts, other findings, what could
+not be judged, and each group's report. A citation shows whether the log confirmed it, takes the
+replay to its time, and opens into a small plot of that metric around the span with the cited
+lowest and highest value drawn in.
+
+**CLI.** `zf analyze --library L <flight>` runs and prints; `--show` prints the stored report,
+`--json` the record, `--requests` what each agent would be sent, `--check` what stands in the way,
+`--groups a,b` and `--parallel N` narrow a run, `--stand-in` runs the whole path with a stand-in
+for the agents that turns crossed limits into findings without any model (for tests and for
+trying the app's side).
+
+**Settings.** `ZF_ANALYSIS_DIR` (the project's folder; else the one remembered in the settings,
+else `analysis/` of the source tree the program was built from), `ZF_AISLANG` (the `aislang`
+program), `AISLANG_LITELLM_URL` (the model proxy, default `http://localhost:4000`).
+
+**Limits of aiSlang that shape this** (version 0.5.0-dev): no fan-out or agent-as-tool; no reply
+schema enforcement; no `max_tokens` on requests (`analysis/tools/litellm_max_tokens.py` sets it in
+the generated LiteLLM configuration); at most 8 tool rounds per turn; MCP servers as images only;
+the LiteLLM proxy takes host port 4000, so one project's stack at a time.
+
+**Batch API.** Anthropic's Message Batches API halves the price for requests that can wait. It
+cannot be used through aiSlang: its runtime calls LiteLLM's chat endpoint one request at a time.
+A tool-using turn would also need one batch per tool round. It would fit a variant where the
+specialists get the digest and no tools: one batch of eight requests, then one for the Analyzer,
+through a direct client or batch support in aiSlang. Not built.
+
+**Tests.** `crates/zf-store/tests/analysis.rs`: a synthetic log with a known fault; the tools find
+it, the digest lists it, citations about it are confirmed and wrong ones are not, the MCP server
+answers, the driver stores a checked record, repairs a reply, tells the next flight what was
+recommended, and the aiSlang project names every group. No test calls a model.

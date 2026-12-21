@@ -70,9 +70,53 @@ pub fn cross_products(x: &[f64], y: &[f64], size: usize) -> Vec<f64> {
     x_re.iter().map(|v| v / size as f64).collect()
 }
 
+/// How strongly each frequency is present in an evenly sampled signal: its mean is taken off,
+/// a Hann window is laid over it and it is padded to a power of two. Entry `k` belongs to the
+/// frequency `k * rate / size`, where `size` is the second value returned; entries run up to
+/// half the sampling rate. A sine of amplitude `a` gives a peak of about `a`.
+pub fn amplitude_spectrum(signal: &[f64]) -> (Vec<f64>, usize) {
+    let n = signal.len();
+    if n < 4 {
+        return (Vec::new(), 0);
+    }
+    let size = n.next_power_of_two();
+    let mean = signal.iter().sum::<f64>() / n as f64;
+    let mut re = vec![0.0; size];
+    let mut window_sum = 0.0;
+    for (i, value) in signal.iter().enumerate() {
+        let w = 0.5 - 0.5 * (2.0 * PI * i as f64 / (n - 1) as f64).cos();
+        window_sum += w;
+        re[i] = (value - mean) * w;
+    }
+    let mut im = vec![0.0; size];
+    transform(&mut re, &mut im, false);
+    let scale = 2.0 / window_sum.max(f64::MIN_POSITIVE);
+    let amplitudes = (0..=size / 2)
+        .map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt() * scale)
+        .collect();
+    (amplitudes, size)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::cross_products;
+    use super::{amplitude_spectrum, cross_products};
+
+    #[test]
+    fn a_sine_shows_as_one_peak_of_its_amplitude() {
+        let rate = 40.0;
+        let signal: Vec<f64> = (0..400)
+            .map(|i| 3.0 + 2.5 * (2.0 * std::f64::consts::PI * 6.0 * i as f64 / rate).sin())
+            .collect();
+        let (spectrum, size) = amplitude_spectrum(&signal);
+        let (peak, amplitude) = spectrum
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .expect("a spectrum");
+        let hz = peak as f64 * rate / size as f64;
+        assert!((hz - 6.0).abs() < 0.2, "peak at {hz} Hz");
+        assert!((amplitude - 2.5).abs() < 0.3, "amplitude {amplitude}");
+    }
 
     #[test]
     fn matches_the_sum_written_out() {

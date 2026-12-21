@@ -12,6 +12,7 @@ import {
   type Anchor, type WidgetKind,
 } from "./api";
 import { clock, currentUnits, startText } from "./format";
+import AnalysisPanel from "./Analysis";
 import PlotStack from "./PlotStack";
 import ReplayMap from "./ReplayMap";
 
@@ -148,6 +149,14 @@ export default function Replay(props: {
   };
 
   // Width of the plots column; the bar between the columns changes it.
+  // What the column beside the replay shows.
+  const [side, setSide] = useState<"plots" | "analysis">(() => {
+    try {
+      return localStorage.getItem("zf.replaySide") === "analysis" ? "analysis" : "plots";
+    } catch {
+      return "plots";
+    }
+  });
   const body = useRef<HTMLDivElement>(null);
   const [plotsWidth, setPlotsWidth] = useState(() => {
     try {
@@ -563,6 +572,10 @@ export default function Replay(props: {
   const showVideo = !hasTrack || (hasVideo && view !== "map");
   const both = showMap && showVideo;
   const corner = both ? (large === "video" ? "map" : "video") : null;
+  const showSide = (next: "plots" | "analysis") => {
+    setSide(next);
+    remember("zf.replaySide", next);
+  };
   const swap = () => {
     const next = large === "video" ? "map" : "video";
     setLarge(next);
@@ -894,8 +907,22 @@ export default function Replay(props: {
             if (e.key === "ArrowRight") { e.stopPropagation(); resizeTo(plotsWidth - 40); }
           }} />
         <div className="replay-right" style={{ width: clampWidth(plotsWidth) }}>
-          <PlotStack flightId={flightId} autopilot={flight.autopilot ?? ""} duration={duration} now={t} events={events}
-            videoRange={video ? [start, start + videoLength] : null} onSeek={seek} />
+          <div className="side-tabs" role="tablist" aria-label="Beside the replay">
+            <button role="tab" aria-selected={side === "plots"} onClick={() => showSide("plots")}>Plots</button>
+            <button role="tab" aria-selected={side === "analysis"} onClick={() => showSide("analysis")}>Analysis</button>
+          </div>
+          <div className="side-body">
+            {/* The plots stay as they are underneath: their zoom and layout survive a look at the analysis. */}
+            <div className="side-plots" inert={side !== "plots"}>
+              <PlotStack flightId={flightId} autopilot={flight.autopilot ?? ""} duration={duration} now={t} events={events}
+                videoRange={video ? [start, start + videoLength] : null} onSeek={seek} />
+            </div>
+            {side === "analysis" && (
+              <div className="side-analysis" role="tabpanel" aria-label="Analysis">
+                <AnalysisPanel flightId={flightId} duration={duration} now={t} onSeek={seek} />
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zipflight.org/schemas/analysis/group_report.schema.json",
+  "title": "GroupReport",
+  "description": "What a specialist answers about its group of telemetry. One statement, many citations: every finding points at the fragments of the log it rests on.",
+  "type": "object",
+  "required": ["group", "status", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "group": { "type": "string", "description": "The group's id, as in the request." },
+    "status": { "enum": ["ok", "anomalies", "insufficient_data"] },
+    "summary": { "type": "string", "description": "Two or three sentences: the state of this group in this flight." },
+    "findings": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/statement" } },
+    "data_gaps": { "type": "array", "items": { "type": "string" }, "description": "What could not be judged and what logging would allow it." },
+    "questions": { "type": "array", "items": { "type": "string" }, "description": "What another group should look at to confirm or rule out a cause." }
+  },
+  "$defs": {
+    "statement": {
+      "type": "object",
+      "required": ["statement", "citations"],
+      "additionalProperties": false,
+      "properties": {
+        "statement": { "type": "string", "description": "One claim, in a full sentence, with its numbers in words." },
+        "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/citation" } },
+        "severity": { "enum": ["info", "low", "medium", "high", "critical"] },
+        "confidence": { "enum": ["low", "medium", "high"] }
+      }
+    },
+    "citation": {
+      "description": "A fragment of the log. ZipFlight reads it back and marks it confirmed or not; do not write `checked` yourself.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["metric", "event", "param"] },
+        "metric": { "type": "string", "description": "kind metric: TYPE.Field, such as VIBE.VibeX or XKF4[1].SM." },
+        "min": { "type": "number", "description": "kind metric: lowest value in the span." },
+        "max": { "type": "number", "description": "kind metric: highest value in the span." },
+        "unit": { "type": "string" },
+        "start_s": { "type": "number", "description": "Start of the span, seconds since the log started. For an event: its time." },
+        "end_s": { "type": "number", "description": "End of the span, seconds since the log started." },
+        "text": { "type": "string", "description": "kind event: its code or part of its text, as logged." },
+        "name": { "type": "string", "description": "kind param: the parameter's name." },
+        "value": { "type": "number", "description": "kind param: its value in this flight." }
+      }
+    }
+  },
+  "examples": [
+    {
+      "group": "vibration",
+      "status": "anomalies",
+      "summary": "Vibration on the X axis is above the acceptable level for ten seconds late in the flight; the other axes stay low and nothing clipped.",
+      "findings": [
+        {
+          "statement": "The drone's level of vibration in the X axis exceeds the normal level of 30 m/s/s between 5:19 and 5:29.",
+          "citations": [
+            { "kind": "metric", "metric": "VIBE.VibeX", "min": 31, "max": 44, "unit": "m/s/s", "start_s": 319, "end_s": 329 }
+          ],
+          "severity": "medium",
+          "confidence": "high"
+        },
+        {
+          "statement": "The gyro filter is at its default while the frame is small and light.",
+          "citations": [
+            { "kind": "param", "name": "INS_GYRO_FILTER", "value": 20 }
+          ],
+          "severity": "info",
+          "confidence": "medium"
+        }
+      ],
+      "data_gaps": ["No batch-sampled IMU data (INS_LOG_BAT_MASK = 0): the vibration's frequency cannot be found."],
+      "questions": ["motors: does any motor output rise in the same ten seconds?"]
+    }
+  ]
+}

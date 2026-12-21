@@ -1,0 +1,13 @@
+# The link to the flight library the agents read (set by ZipFlight or `./stack.sh link`).
+/library
+# Written by aislang plan/apply.
+.aislang/
+.no-library/
+.stack/
+.env
+.env.example
+litellm_config.yaml
+stack.yml
+docker-compose.yml
+aislang.lock
+__pycache__/

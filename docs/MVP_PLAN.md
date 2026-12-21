@@ -147,6 +147,22 @@ guesses, not commitments. Total: about 14 weeks.
 | Sample flight for a first look; diagnostics export; feedback link; contributor agreement text; `cargo deny` run; README brought up to date; asset scope narrowed; trademark check | Open |
 | Beta round and fixes | Open |
 
+## Flight analysis status (2026-12-20, branch `feature/flight-analysis`)
+
+After the MVP. Design: [LLD.md](LLD.md) section 14; setting up: [`analysis/README.md`](../analysis/README.md).
+
+| Item | Status |
+|---|---|
+| Telemetry tools over a flight's files, group digests, derived metrics (`zf-store::analysis`) | Done; checked on eight real BFQ logs and in tests |
+| MCP server `zf mcp-serve` for the agents | Done; answered over standard input and output here. **Not run inside its container yet**: `analysis/mcp/build-image.sh` is untried |
+| aiSlang project `analysis/`: eight specialists and the Analyzer, prompts with the reply schemas, JSON schemas | Written; `aislang validate` and `aislang plan` pass (aiSlang 0.5.0-dev). **No agent has run yet**: the prompts have not met a model |
+| Driver: fan-out, lenient parsing with one repair turn, citation check, previous recommendation, record beside the flight | Done; tested with a stand-in for the agents. The path through `aislang mcp-serve` is written from aiSlang's source and untried |
+| `zf analyze` (`--check`, `--requests`, `--stand-in`, `--show`, `--json`) | Done |
+| Analysis tab beside the replay: start, stages, report with checked citations that open into plots | Done in a browser on sample data; not tried in the app |
+| Batch API | Looked into: not possible through aiSlang today (LLD section 14) |
+| First real run: build the image, start the stack, analyse a BFQ flight; then tune prompts and limits from what the agents get wrong | Open |
+| A setup script instead of a Makefile (`analysis/stack.sh`): a `Makefile` cannot be written from the assistant's side | Done |
+
 ## M0 spikes
 
 Each spike ends with a short written decision in `docs/decisions/`.

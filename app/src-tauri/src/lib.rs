@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use zf_ingest::CancelToken;
+use zf_store::analysis::{self, AnalysisRecord};
 use zf_store::query::{EventRow, collect_logs};
 use zf_store::{
     ConfigRow, ExportOptions, Exported, FlightDetail, FlightFilter, FlightPatch, FlightRow,
@@ -57,6 +58,8 @@ struct AppState {
     library: Mutex<Option<Library>>,
     jobs: Mutex<HashMap<u64, CancelToken>>,
     next_job: AtomicU64,
+    /// Analyses that are running, by flight: a panel opened meanwhile shows where they stand.
+    analyses: Mutex<HashMap<String, RunningAnalysis>>,
 }
 
 impl AppState {
@@ -76,6 +79,9 @@ impl AppState {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Settings {
     library_path: Option<String>,
+    /// The folder of the aiSlang project that analyses flights, when it is not found by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    analysis_dir: Option<String>,
 }
 
 fn settings_file(app: &AppHandle) -> Api<PathBuf> {
@@ -144,12 +150,9 @@ fn library_open(app: AppHandle, state: State<AppState>, path: String) -> Api<Lib
     let library = Library::open(Path::new(path))?;
     let info = library.info()?;
     *state.library.lock().unwrap_or_else(|p| p.into_inner()) = Some(library);
-    save_settings(
-        &app,
-        &Settings {
-            library_path: Some(info.root.clone()),
-        },
-    )?;
+    let mut settings = load_settings(&app);
+    settings.library_path = Some(info.root.clone());
+    save_settings(&app, &settings)?;
     Ok(info)
 }
 
@@ -1003,6 +1006,252 @@ fn video_remove(state: State<AppState>, file_id: String) -> Api<()> {
     state.with_library(|lib| Ok(lib.remove_video(&file_id).map(|_| ())?))
 }
 
+/// One step of a running analysis, as the panel shows it.
+#[derive(Debug, Clone, Serialize)]
+struct AnalysisStage {
+    /// A group's id, or `analyzer`.
+    stage: String,
+    title: String,
+    /// `waiting`, `running`, `done` or `failed`.
+    state: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct RunningAnalysis {
+    job_id: u64,
+    flight_id: String,
+    stages: Vec<AnalysisStage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AnalysisDone {
+    job_id: u64,
+    flight_id: String,
+    record: Option<AnalysisRecord>,
+    cancelled: bool,
+    error: Option<ApiError>,
+}
+
+/// What the panel needs about one flight: the stored analyses and a running one.
+#[derive(Debug, Serialize)]
+struct AnalysisState {
+    /// Ids of the stored analyses, newest first.
+    ids: Vec<String>,
+    record: Option<AnalysisRecord>,
+    running: Option<RunningAnalysis>,
+}
+
+/// Whether an analysis can run here, and if not, why.
+#[derive(Debug, Serialize)]
+struct AnalysisSetup {
+    project: String,
+    aislang: Option<String>,
+    problems: Vec<String>,
+}
+
+/// The folder of the aiSlang project: the environment's, the settings', or the one in the
+/// source tree this program was built from.
+fn analysis_project(app: &AppHandle) -> PathBuf {
+    if let Some(dir) = std::env::var_os("ZF_ANALYSIS_DIR") {
+        return PathBuf::from(dir);
+    }
+    if let Some(dir) = load_settings(app).analysis_dir {
+        return PathBuf::from(dir);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../analysis")
+}
+
+/// Remembers where the aiSlang project is; `None` forgets it.
+#[tauri::command]
+fn analysis_set_project(app: AppHandle, path: Option<String>) -> Api<String> {
+    if let Some(path) = &path
+        && !Path::new(path)
+            .join(analysis::aislang::PROJECT_FILE)
+            .is_file()
+    {
+        return Err(ApiError::new(
+            "analysis.project",
+            format!(
+                "There is no {} in that folder.",
+                analysis::aislang::PROJECT_FILE
+            ),
+        ));
+    }
+    let mut settings = load_settings(&app);
+    settings.analysis_dir = path;
+    save_settings(&app, &settings)?;
+    Ok(analysis_project(&app).display().to_string())
+}
+
+/// A flight's stored analysis (the newest unless `id` names one) and what is running for it.
+#[tauri::command(async)]
+fn flight_analysis(
+    state: State<AppState>,
+    flight_id: String,
+    id: Option<String>,
+) -> Api<AnalysisState> {
+    let dir = state.with_library(|lib| Ok(lib.flight_dir(&flight_id)?))?;
+    let running = state
+        .analyses
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&flight_id)
+        .cloned();
+    Ok(AnalysisState {
+        ids: analysis::record_ids(&dir),
+        record: analysis::load_record(&dir, id.as_deref())?,
+        running,
+    })
+}
+
+/// Looks at what an analysis needs: the aiSlang project, the `aislang` program, the model
+/// proxy and the telemetry server's image. Takes a second or two.
+#[tauri::command(async)]
+fn analysis_check(app: AppHandle, state: State<AppState>, flight_id: String) -> Api<AnalysisSetup> {
+    let project = analysis_project(&app);
+    let runner = analysis::AislangRunner::new(&project);
+    // The context file lets the telemetry server answer for this flight.
+    let root = state.with_library(|lib| {
+        lib.write_analysis_context(&flight_id)?;
+        Ok(lib.root().to_path_buf())
+    })?;
+    Ok(AnalysisSetup {
+        project: runner.project.display().to_string(),
+        aislang: runner.version(),
+        problems: runner.preflight(Some((&root, &flight_id))),
+    })
+}
+
+/// A metric around a cited span, for the small plot under a citation. Derived metrics and
+/// second instances are read the way the agents' tools read them.
+#[tauri::command(async)]
+fn analysis_series(
+    state: State<AppState>,
+    flight_id: String,
+    metric: String,
+    start_s: f64,
+    end_s: f64,
+) -> Api<serde_json::Value> {
+    let dir = state.with_library(|lib| Ok(lib.flight_dir(&flight_id)?))?;
+    let flight = analysis::FlightData::open(&dir)?;
+    let args =
+        serde_json::json!({"metric": metric, "start_s": start_s, "end_s": end_s, "points": 160});
+    Ok(analysis::tools::metric_series(&flight, &args)?)
+}
+
+/// Starts an analysis of a flight and returns the job's id. Progress arrives as
+/// `analysis://progress` (the whole list of stages each time), the result as `analysis://done`.
+/// The library stays usable meanwhile.
+#[tauri::command(async)]
+fn flight_analyze(app: AppHandle, state: State<AppState>, flight_id: String) -> Api<u64> {
+    if state
+        .analyses
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(&flight_id)
+    {
+        return Err(ApiError::new(
+            "analysis.running",
+            "This flight is being analysed already.",
+        ));
+    }
+    let project = analysis_project(&app);
+    let runner = analysis::AislangRunner::new(&project);
+    let (plan, root) = state.with_library(|lib| {
+        let plan = lib.plan_analysis(&flight_id, &analysis::AnalysisOptions::default())?;
+        Ok((plan, lib.root().to_path_buf()))
+    })?;
+    let problems = runner.preflight(Some((&root, &flight_id)));
+    if !problems.is_empty() {
+        return Err(ApiError::new("analysis.setup", problems.join("\n")));
+    }
+    runner.link_library(&root)?;
+
+    let job_id = state.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancelToken::new();
+    state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(job_id, cancel.clone());
+    let mut stages: Vec<AnalysisStage> = plan
+        .groups
+        .iter()
+        .map(|g| AnalysisStage {
+            stage: g.id.into(),
+            title: g.title.into(),
+            state: "waiting".into(),
+            note: None,
+        })
+        .collect();
+    stages.push(AnalysisStage {
+        stage: analysis::ANALYZER_AGENT.into(),
+        title: "Analyzer".into(),
+        state: "waiting".into(),
+        note: None,
+    });
+    let running = RunningAnalysis {
+        job_id,
+        flight_id: flight_id.clone(),
+        stages,
+    };
+    state
+        .analyses
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(flight_id.clone(), running.clone());
+    let _ = app.emit("analysis://progress", &running);
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let mut running = running;
+        let mut progress = |p: analysis::Progress| {
+            if let Some(stage) = running.stages.iter_mut().find(|s| s.stage == p.stage) {
+                if p.state != "note" {
+                    stage.state = p.state;
+                }
+                if p.note.is_some() {
+                    stage.note = p.note;
+                }
+            }
+            state
+                .analyses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(running.flight_id.clone(), running.clone());
+            let _ = app.emit("analysis://progress", &running);
+        };
+        let result: Api<AnalysisRecord> =
+            analysis::run_analysis(&plan, &runner, &mut progress, &cancel).map_err(Into::into);
+        let mut done = AnalysisDone {
+            job_id,
+            flight_id: flight_id.clone(),
+            record: None,
+            cancelled: false,
+            error: None,
+        };
+        match result {
+            Ok(record) if record.status == "cancelled" => done.cancelled = true,
+            Ok(record) => done.record = Some(record),
+            Err(err) if err.code == "job.cancelled" => done.cancelled = true,
+            Err(err) => done.error = Some(err),
+        }
+        state
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&job_id);
+        state
+            .analyses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&flight_id);
+        let _ = app.emit("analysis://done", done);
+    });
+    Ok(job_id)
+}
+
 #[tauri::command]
 fn job_cancel(state: State<AppState>, job_id: u64) {
     if let Some(cancel) = state
@@ -1056,6 +1305,11 @@ pub fn run() {
             video_reset,
             video_move,
             video_remove,
+            flight_analysis,
+            flight_analyze,
+            analysis_check,
+            analysis_series,
+            analysis_set_project,
             job_cancel,
         ])
         .run(tauri::generate_context!())

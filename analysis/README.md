@@ -80,8 +80,11 @@ Things to know:
   proxy elsewhere.
 - **Rebuild the image after updating ZipFlight** (`./stack.sh image`): the agents' tools are the
   `zf` inside it.
-- **The app finds this folder** next to the source tree it was built from; elsewhere set
-  `ZF_ANALYSIS_DIR` to it. `ZF_AISLANG` names the `aislang` program if it is not on the PATH.
+- **Where the app looks.** Built from source, the app uses this folder. An installed app has
+  no source beside it: in the Analysis tab, "Choose the agents' folder…" names this folder
+  once (or set `ZF_ANALYSIS_DIR`). The `aislang` program is taken from `ZF_AISLANG`, else
+  from the `PATH`, `~/.cargo/bin` or `~/.local/bin`: an app started from the desktop does
+  not get a terminal's `PATH`. "Choose the aislang program…" names it by hand.
 - **`./library`** is a link to the flight library, which the project mounts into the telemetry
   server. ZipFlight sets it before each run.
 - **Your telemetry goes to the model provider.** The digests and whatever the agents fetch

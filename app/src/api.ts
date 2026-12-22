@@ -351,7 +351,8 @@ export type AnalysisStage = { stage: string; title: string; state: "waiting" | "
 export type RunningAnalysis = { job_id: number; flight_id: string; stages: AnalysisStage[] };
 export type AnalysisDone = { job_id: number; flight_id: string; record: AnalysisRecord | null; cancelled: boolean; error: ApiError | null };
 export type AnalysisState = { ids: string[]; record: AnalysisRecord | null; running: RunningAnalysis | null };
-export type AnalysisSetup = { project: string; aislang: string | null; problems: string[] };
+/** `project` is null while no folder with the agents is known, as in a freshly installed app. */
+export type AnalysisSetup = { project: string | null; aislang: string | null; problems: string[] };
 /** A metric in steps, each with its lowest, mean and highest value. Empty when `n` is 0. */
 export type AnalysisSeries = { metric: string; unit?: string | null; n?: number; t_s?: number[]; min?: number[]; mean?: number[]; max?: number[] };
 
@@ -450,6 +451,11 @@ export const api = {
     call<AnalysisSeries>("analysis_series", { flightId, metric, startS, endS }),
   /** Remembers the folder of the aiSlang project; `null` forgets it. Returns the folder in use. */
   setAnalysisProject: (path: string | null) => call<string>("analysis_set_project", { path }),
+  /**
+   * Remembers which program is `aislang`, if it answers as one; `null` has it looked for again.
+   * Returns what the program in use says its version is.
+   */
+  setAislang: (path: string | null) => call<string | null>("analysis_set_aislang", { path }),
 };
 
 /** Subscribes to a backend event; returns the function that ends the subscription. */
@@ -491,6 +497,14 @@ export async function pickJson(): Promise<string | null> {
   if (!inDesktopApp) return "/sample/vehicle_components.json";
   const { open } = await import("@tauri-apps/plugin-dialog");
   const picked = await open({ multiple: false, filters: [{ name: "JSON", extensions: ["json", "JSON"] }] });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** Lets the user pick one program file. Nothing when they cancel. */
+export async function pickProgram(): Promise<string | null> {
+  if (!inDesktopApp) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ multiple: false });
   return typeof picked === "string" ? picked : null;
 }
 

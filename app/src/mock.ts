@@ -392,6 +392,8 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
     }
     case "analysis_check":
       return { project: "/home/you/zipflight/analysis", aislang: "aislang 0.5.0", problems: [] };
+    case "analysis_set_aislang":
+      return "aislang 0.5.0";
     case "analysis_set_project":
       return String(args.path ?? "/home/you/zipflight/analysis");
     case "analysis_series":

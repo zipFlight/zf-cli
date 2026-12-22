@@ -645,3 +645,4 @@ select.quiet:hover, select.quiet:focus { background: var(--hover); }
 .privacy ul { padding-left: 1.2rem; }
 .privacy li { margin: 0.3rem 0; }
 .privacy a { color: var(--series); }
+.setup-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }

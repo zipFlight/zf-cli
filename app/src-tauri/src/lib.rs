@@ -82,6 +82,9 @@ struct Settings {
     /// The folder of the aiSlang project that analyses flights, when it is not found by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     analysis_dir: Option<String>,
+    /// The `aislang` program, when the user chose it by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aislang: Option<String>,
 }
 
 fn settings_file(app: &AppHandle) -> Api<PathBuf> {
@@ -1045,7 +1048,8 @@ struct AnalysisState {
 /// Whether an analysis can run here, and if not, why.
 #[derive(Debug, Serialize)]
 struct AnalysisSetup {
-    project: String,
+    /// The project's folder, when there is one: an installed app has none until it is chosen.
+    project: Option<String>,
     aislang: Option<String>,
     problems: Vec<String>,
 }
@@ -1060,6 +1064,32 @@ fn analysis_project(app: &AppHandle) -> PathBuf {
         return PathBuf::from(dir);
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../analysis")
+}
+
+/// The runner for the agents, with the `aislang` program the user chose, if any.
+fn analysis_runner(app: &AppHandle, project: &Path) -> analysis::AislangRunner {
+    let chosen = load_settings(app).aislang.map(PathBuf::from);
+    analysis::AislangRunner::new(project).with_program(chosen.as_deref())
+}
+
+/// Remembers which program is `aislang`, after seeing that it answers; `None` forgets it and
+/// the program is looked for again. Returns what the program in use says its version is.
+#[tauri::command(async)]
+fn analysis_set_aislang(app: AppHandle, path: Option<String>) -> Api<Option<String>> {
+    let project = analysis_project(&app);
+    if let Some(path) = &path {
+        let runner = analysis::AislangRunner::new(&project).with_program(Some(Path::new(path)));
+        if runner.version().is_none() {
+            return Err(ApiError::new(
+                "analysis.aislang",
+                "That program does not answer `--version` as aislang does.",
+            ));
+        }
+    }
+    let mut settings = load_settings(&app);
+    settings.aislang = path;
+    save_settings(&app, &settings)?;
+    Ok(analysis_runner(&app, &project).version())
 }
 
 /// Remembers where the aiSlang project is; `None` forgets it.
@@ -1110,14 +1140,17 @@ fn flight_analysis(
 #[tauri::command(async)]
 fn analysis_check(app: AppHandle, state: State<AppState>, flight_id: String) -> Api<AnalysisSetup> {
     let project = analysis_project(&app);
-    let runner = analysis::AislangRunner::new(&project);
+    let runner = analysis_runner(&app, &project);
     // The context file lets the telemetry server answer for this flight.
     let root = state.with_library(|lib| {
         lib.write_analysis_context(&flight_id)?;
         Ok(lib.root().to_path_buf())
     })?;
     Ok(AnalysisSetup {
-        project: runner.project.display().to_string(),
+        project: runner
+            .project
+            .is_dir()
+            .then(|| runner.project.display().to_string()),
         aislang: runner.version(),
         problems: runner.preflight(Some((&root, &flight_id))),
     })
@@ -1157,7 +1190,7 @@ fn flight_analyze(app: AppHandle, state: State<AppState>, flight_id: String) -> 
         ));
     }
     let project = analysis_project(&app);
-    let runner = analysis::AislangRunner::new(&project);
+    let runner = analysis_runner(&app, &project);
     let (plan, root) = state.with_library(|lib| {
         let plan = lib.plan_analysis(&flight_id, &analysis::AnalysisOptions::default())?;
         Ok((plan, lib.root().to_path_buf()))
@@ -1310,6 +1343,7 @@ pub fn run() {
             analysis_check,
             analysis_series,
             analysis_set_project,
+            analysis_set_aislang,
             job_cancel,
         ])
         .run(tauri::generate_context!())

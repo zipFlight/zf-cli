@@ -714,9 +714,11 @@ lowest and highest value drawn in.
 for the agents that turns crossed limits into findings without any model (for tests and for
 trying the app's side).
 
-**Settings.** `ZF_ANALYSIS_DIR` (the project's folder; else the one remembered in the settings,
-else `analysis/` of the source tree the program was built from), `ZF_AISLANG` (the `aislang`
-program), `AISLANG_LITELLM_URL` (the model proxy, default `http://localhost:4000`).
+**Settings.** `ZF_ANALYSIS_DIR` (the project's folder; else the one chosen in the Analysis tab,
+else `analysis/` of the source tree the program was built from, which an installed app does not
+have), `ZF_AISLANG` (the `aislang` program; else the one chosen in the Analysis tab, else the
+`PATH`, `~/.cargo/bin`, `~/.local/bin`: an app started from the desktop does not get a terminal's
+`PATH`), `AISLANG_LITELLM_URL` (the model proxy, default `http://localhost:4000`).
 
 **Limits of aiSlang that shape this** (version 0.5.0-dev): no fan-out or agent-as-tool; no reply
 schema enforcement; no `max_tokens` on requests (`analysis/tools/litellm_max_tokens.py` sets it in

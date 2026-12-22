@@ -30,6 +30,7 @@ pub const LIBRARY_LINK: &str = "library";
 /// The image of the telemetry server, as the project names it.
 pub const MCP_IMAGE: &str = "zipflight.local/zf-mcp:local";
 const FINAL_MARK: &str = "── final reply ──";
+const SOURCE_URL: &str = "github.com/zipFlight/zf-cli";
 
 pub struct AislangRunner {
     /// The `aislang` program.
@@ -41,18 +42,79 @@ pub struct AislangRunner {
     pub turn_timeout: Duration,
 }
 
+/// Whether a file is there and may be run.
+fn runnable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+/// Where the `aislang` program is: `ZF_AISLANG`, else the one asked for (the app's setting),
+/// else on the `PATH`, else where it is usually installed. An app started from the desktop
+/// does not get the `PATH` of a terminal, so `~/.cargo/bin` and `~/.local/bin` are looked
+/// into as well. Without a find, the bare name: the message then says that it does not run.
+pub fn find_aislang(asked: Option<&Path>) -> PathBuf {
+    if let Some(named) = std::env::var_os("ZF_AISLANG").filter(|v| !v.is_empty()) {
+        return PathBuf::from(named);
+    }
+    if let Some(asked) = asked {
+        return asked.to_path_buf();
+    }
+    let name = if cfg!(windows) {
+        "aislang.exe"
+    } else {
+        "aislang"
+    };
+    let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    if let Some(home) = &home {
+        folders.extend([
+            home.join(".cargo/bin"),
+            home.join(".local/bin"),
+            home.join("bin"),
+        ]);
+    }
+    if cfg!(unix) {
+        folders.extend(["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
+    }
+    folders
+        .iter()
+        .map(|folder| folder.join(name))
+        .find(|candidate| runnable(candidate))
+        .unwrap_or_else(|| PathBuf::from("aislang"))
+}
+
 impl AislangRunner {
     pub fn new(project: &Path) -> Self {
         // A plain path reads better in messages than one with `..` in it.
         let project = &std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
         AislangRunner {
-            binary: std::env::var_os("ZF_AISLANG")
-                .map_or_else(|| PathBuf::from("aislang"), PathBuf::from),
+            binary: find_aislang(None),
             project: project.to_path_buf(),
             litellm_url: std::env::var("AISLANG_LITELLM_URL")
                 .unwrap_or_else(|_| DEFAULT_LITELLM_URL.to_string()),
             turn_timeout: Duration::from_secs(1200),
         }
+    }
+
+    /// Uses the program the user chose, unless `ZF_AISLANG` names one.
+    pub fn with_program(mut self, chosen: Option<&Path>) -> Self {
+        if chosen.is_some() {
+            self.binary = find_aislang(chosen);
+        }
+        self
     }
 
     pub fn version(&self) -> Option<String> {
@@ -112,14 +174,22 @@ impl AislangRunner {
     pub fn preflight(&self, flight: Option<(&Path, &str)>) -> Vec<String> {
         let mut problems = Vec::new();
         let file = self.project.join(PROJECT_FILE);
-        if !file.is_file() {
-            problems.push(format!("The aiSlang project is not at {}. Set its folder in the settings or with ZF_ANALYSIS_DIR.", file.display()));
+        if !self.project.is_dir() {
+            // An installed app has no source tree beside it: the folder it was built from
+            // means nothing here, so it is not named.
+            problems.push(format!("The agents are not set up on this computer. They are the `analysis` folder of ZipFlight's source ({SOURCE_URL}): get it, follow its README, then choose that folder here or name it in ZF_ANALYSIS_DIR."));
+        } else if !file.is_file() {
+            problems.push(format!("There is no {PROJECT_FILE} in {}. Choose the `analysis` folder of ZipFlight's source, or name it in ZF_ANALYSIS_DIR.", self.project.display()));
         }
         if self.version().is_none() {
-            problems.push(format!(
-                "`{}` does not run. Install aiSlang or set ZF_AISLANG to its program.",
-                self.binary.display()
-            ));
+            if self.binary.components().count() > 1 {
+                problems.push(format!(
+                    "`{}` does not run. Choose the aislang program, or name it in ZF_AISLANG.",
+                    self.binary.display()
+                ));
+            } else {
+                problems.push("The `aislang` program was not found on the PATH, in ~/.cargo/bin or in ~/.local/bin. Install aiSlang, choose its program here, or name it in ZF_AISLANG.".into());
+            }
         }
         if !reachable(&self.litellm_url) {
             problems.push(format!(
@@ -533,6 +603,43 @@ done
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_the_user_chose_is_used() {
+        use super::{AislangRunner, find_aislang};
+        let dir = std::env::temp_dir().join(format!("zf-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_aislang(&dir, "{}");
+        // A file that may not be run is no program.
+        let plain = dir.join("notes.txt");
+        std::fs::write(&plain, "x").unwrap();
+        assert!(super::runnable(&program));
+        assert!(!super::runnable(&plain));
+        assert!(!super::runnable(&dir));
+        if std::env::var_os("ZF_AISLANG").is_none() {
+            assert_eq!(find_aislang(Some(&program)), program);
+            let runner = AislangRunner::new(&dir).with_program(Some(&program));
+            assert_eq!(runner.version().as_deref(), Some("aislang 0.0.0-test"));
+            // Nothing chosen: whatever the search finds, it is a program or the bare name.
+            let found = find_aislang(None);
+            assert!(found == std::path::Path::new("aislang") || super::runnable(&found));
+        }
+        // A folder that is not there is not named in the message; a wrong one is.
+        let missing = AislangRunner::new(&dir.join("nowhere")).preflight(None);
+        assert!(
+            missing[0].contains("not set up on this computer"),
+            "{missing:?}"
+        );
+        assert!(!missing[0].contains("nowhere"), "{missing:?}");
+        let wrong = AislangRunner::new(&dir).preflight(None);
+        assert!(
+            wrong[0].contains("There is no flight_analysis.ais"),
+            "{wrong:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

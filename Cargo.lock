@@ -5487,7 +5487,7 @@ dependencies = [
 
 [[package]]
 name = "zf-cli"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "clap",
  "serde",
@@ -5499,7 +5499,7 @@ dependencies = [
 
 [[package]]
 name = "zf-ingest"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "px4-ulog",
  "serde",
@@ -5508,7 +5508,7 @@ dependencies = [
 
 [[package]]
 name = "zf-media"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -5518,7 +5518,7 @@ dependencies = [
 
 [[package]]
 name = "zf-model"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -5526,7 +5526,7 @@ dependencies = [
 
 [[package]]
 name = "zf-render"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "fontdue",
  "serde",
@@ -5536,7 +5536,7 @@ dependencies = [
 
 [[package]]
 name = "zf-store"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "arrow",
  "base64 0.22.1",
@@ -5557,14 +5557,14 @@ dependencies = [
 
 [[package]]
 name = "zf-sync"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "zf-model",
 ]
 
 [[package]]
 name = "zipflight-app"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",

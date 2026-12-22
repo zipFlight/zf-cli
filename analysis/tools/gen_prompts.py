@@ -62,6 +62,10 @@ def build() -> dict[str, str]:
 
 def main() -> None:
     check = "--check" in sys.argv[1:]
+    if check and not GROUPS_RS.exists():
+        # A copy of this folder without the rest of the source: the prompts are used as they are.
+        print("prompts not checked: the source tree is not beside this folder")
+        return
     stale = []
     for name, text in build().items():
         path = ROOT / "prompts" / name

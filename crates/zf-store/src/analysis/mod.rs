@@ -18,7 +18,7 @@ pub mod tools;
 use duckdb::params;
 use serde_json::{Value, json};
 
-pub use aislang::AislangRunner;
+pub use aislang::{AislangRunner, Check};
 pub use data::{ANALYSIS_DIR, CONTEXT_FILE, Context, EventMeta, FieldMeta, FlightData, SeriesMeta};
 pub use driver::{
     ANALYZER_AGENT, AgentRunner, AnalysisOptions, AnalysisPlan, AnalysisRecord, Counts,

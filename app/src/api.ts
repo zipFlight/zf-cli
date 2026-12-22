@@ -351,8 +351,21 @@ export type AnalysisStage = { stage: string; title: string; state: "waiting" | "
 export type RunningAnalysis = { job_id: number; flight_id: string; stages: AnalysisStage[] };
 export type AnalysisDone = { job_id: number; flight_id: string; record: AnalysisRecord | null; cancelled: boolean; error: ApiError | null };
 export type AnalysisState = { ids: string[]; record: AnalysisRecord | null; running: RunningAnalysis | null };
-/** `project` is null while no folder with the agents is known, as in a freshly installed app. */
-export type AnalysisSetup = { project: string | null; aislang: string | null; problems: string[] };
+/** One thing an analysis needs: whether it is in place, and what was found or what to do. */
+export type AnalysisCheck = { id: "agents" | "aislang" | "proxy" | "image" | "library"; title: string; ok: boolean; detail: string };
+/**
+ * What an analysis needs on this computer. `project` is null while no folder with the agents
+ * is known, as in a freshly installed app. The `_from` fields say where a place comes from:
+ * `environment` cannot be changed in the settings.
+ */
+export type AnalysisSetup = {
+  project: string | null;
+  project_from: "environment" | "chosen" | "source";
+  aislang: string;
+  aislang_from: "environment" | "chosen" | "found";
+  checks: AnalysisCheck[];
+  problems: string[];
+};
 /** A metric in steps, each with its lowest, mean and highest value. Empty when `n` is 0. */
 export type AnalysisSeries = { metric: string; unit?: string | null; n?: number; t_s?: number[]; min?: number[]; mean?: number[]; max?: number[] };
 
@@ -444,8 +457,11 @@ export const api = {
    * progress arrives as `analysis://progress`, the result as `analysis://done`.
    */
   analyze: (flightId: string) => call<number>("flight_analyze", { flightId }),
-  /** What an analysis needs on this computer, and what of it is missing. */
-  analysisCheck: (flightId: string) => call<AnalysisSetup>("analysis_check", { flightId }),
+  /**
+   * What an analysis needs on this computer, item by item. With a flight, also whether the
+   * agents' tools can read that flight.
+   */
+  analysisCheck: (flightId?: string) => call<AnalysisSetup>("analysis_check", { flightId: flightId ?? null }),
   /** A metric around a cited span, for the plot under a citation. */
   analysisSeries: (flightId: string, metric: string, startS: number, endS: number) =>
     call<AnalysisSeries>("analysis_series", { flightId, metric, startS, endS }),

@@ -1048,9 +1048,18 @@ struct AnalysisState {
 /// Whether an analysis can run here, and if not, why.
 #[derive(Debug, Serialize)]
 struct AnalysisSetup {
-    /// The project's folder, when there is one: an installed app has none until it is chosen.
+    /// The agents' folder in use, when there is one: an installed app has none until it is chosen.
     project: Option<String>,
-    aislang: Option<String>,
+    /// Where the folder comes from: `environment` (ZF_ANALYSIS_DIR, which a choice in the
+    /// settings cannot change), `chosen`, or `source` (the tree this program was built from).
+    project_from: &'static str,
+    /// The `aislang` program in use, as a path when one was found.
+    aislang: String,
+    /// `environment` (ZF_AISLANG), `chosen`, or `found`.
+    aislang_from: &'static str,
+    /// Each thing an analysis needs, with what was found.
+    checks: Vec<analysis::Check>,
+    /// The details of the checks that failed.
     problems: Vec<String>,
 }
 
@@ -1135,24 +1144,56 @@ fn flight_analysis(
     })
 }
 
-/// Looks at what an analysis needs: the aiSlang project, the `aislang` program, the model
-/// proxy and the telemetry server's image. Takes a second or two.
+/// Looks at what an analysis needs: the agents' folder, the `aislang` program and what it can
+/// do, the model proxy, the telemetry server's image and, for a flight, whether Docker can
+/// read the library. Without a flight it is the check the settings page shows. Takes a few
+/// seconds.
 #[tauri::command(async)]
-fn analysis_check(app: AppHandle, state: State<AppState>, flight_id: String) -> Api<AnalysisSetup> {
+fn analysis_check(
+    app: AppHandle,
+    state: State<AppState>,
+    flight_id: Option<String>,
+) -> Api<AnalysisSetup> {
+    let settings = load_settings(&app);
     let project = analysis_project(&app);
     let runner = analysis_runner(&app, &project);
-    // The context file lets the telemetry server answer for this flight.
-    let root = state.with_library(|lib| {
-        lib.write_analysis_context(&flight_id)?;
-        Ok(lib.root().to_path_buf())
-    })?;
+    // With a flight, its context file lets the telemetry server answer for it. Without an
+    // open library the checks that need one are left out.
+    let root = state
+        .with_library(|lib| {
+            if let Some(flight_id) = &flight_id {
+                lib.write_analysis_context(flight_id)?;
+            }
+            Ok(lib.root().to_path_buf())
+        })
+        .ok();
+    let checks = runner.checks(root.as_deref(), flight_id.as_deref());
     Ok(AnalysisSetup {
         project: runner
             .project
             .is_dir()
             .then(|| runner.project.display().to_string()),
-        aislang: runner.version(),
-        problems: runner.preflight(Some((&root, &flight_id))),
+        project_from: if std::env::var_os("ZF_ANALYSIS_DIR").is_some() {
+            "environment"
+        } else if settings.analysis_dir.is_some() {
+            "chosen"
+        } else {
+            "source"
+        },
+        aislang: runner.binary.display().to_string(),
+        aislang_from: if std::env::var_os("ZF_AISLANG").is_some_and(|v| !v.is_empty()) {
+            "environment"
+        } else if settings.aislang.is_some() {
+            "chosen"
+        } else {
+            "found"
+        },
+        problems: checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| c.detail.clone())
+            .collect(),
+        checks,
     })
 }
 

@@ -425,18 +425,20 @@ fn analyze(a: &Analyze) -> zf_store::Result<bool> {
         let flight_id = Library::open(a.library)?
             .plan_analysis(a.flight, &analysis::AnalysisOptions::default())?
             .flight_id;
-        let problems = runner.preflight(Some((a.library, &flight_id)));
-        for problem in &problems {
-            println!("- {problem}");
-        }
-        if problems.is_empty() {
+        let checks = runner.checks(Some(a.library), Some(&flight_id));
+        for check in &checks {
             println!(
-                "Nothing stands in the way: {} with the project in {}.",
-                runner.version().unwrap_or_default(),
-                project.display()
+                "{} {}: {}",
+                if check.ok { "ok " } else { "NO " },
+                check.title,
+                check.detail
             );
         }
-        return Ok(problems.is_empty());
+        let ready = checks.iter().all(|c| c.ok);
+        if ready {
+            println!("Nothing stands in the way of an analysis.");
+        }
+        return Ok(ready);
     }
     let lib = Library::open(a.library)?;
     if a.show {

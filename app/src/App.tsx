@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText, inDesktopApp, pickFolder, setLibraryRoot, type AppInfo, type FlightFilter, type LibraryInfo } from "./api";
 import { UNIT_CHOICES, currentUnits, duration, setUnits, type Units } from "./format";
 import Vehicles from "./Vehicles";
+import AnalysisSettings from "./AnalysisSetup";
 import Library from "./Library";
 import Privacy from "./Privacy";
 import { applyTheme, storedTheme, type Theme } from "./theme";
@@ -83,6 +84,13 @@ export default function App() {
     }).catch((err) => setFailure(errorText(err)));
     refresh();
   }, [refresh]);
+
+  // The Analysis tab beside a replay sends here for where the agents and aislang are.
+  useEffect(() => {
+    const show = () => setScreen("settings");
+    window.addEventListener("zf:open-settings", show);
+    return () => window.removeEventListener("zf:open-settings", show);
+  }, []);
 
   const open = (target: string) => {
     setFailure(null);
@@ -230,6 +238,7 @@ export default function App() {
                 On: the library is complete by itself and can be backed up as one folder. Off: the library only
                 remembers where each log was, which saves space but breaks if the files move.
               </p>
+              <AnalysisSettings />
               <h3>About</h3>
               <p className="muted small">
                 {info ? `${info.name} ${info.version} · ${info.license}` : ""} · library format {library.schema_version}

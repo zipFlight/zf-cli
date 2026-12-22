@@ -80,11 +80,16 @@ Things to know:
   proxy elsewhere.
 - **Rebuild the image after updating ZipFlight** (`./stack.sh image`): the agents' tools are the
   `zf` inside it.
-- **Where the app looks.** Built from source, the app uses this folder. An installed app has
-  no source beside it: in the Analysis tab, "Choose the agents' folder…" names this folder
-  once (or set `ZF_ANALYSIS_DIR`). The `aislang` program is taken from `ZF_AISLANG`, else
-  from the `PATH`, `~/.cargo/bin` or `~/.local/bin`: an app started from the desktop does
-  not get a terminal's `PATH`. "Choose the aislang program…" names it by hand.
+- **Where the app looks.** Settings → Flight analysis shows the agents' folder and the
+  `aislang` program in use, lets you choose either, and lists what an analysis still needs.
+  Built from source, the app uses this folder; an installed app has no source beside it, so
+  choose this folder there once (or set `ZF_ANALYSIS_DIR`). The `aislang` program is taken
+  from `ZF_AISLANG`, else the one chosen, else the `PATH`, `~/.cargo/bin` or `~/.local/bin`:
+  an app started from the desktop does not get a terminal's `PATH`.
+- **Which aiSlang.** Agents are run through the MCP server of `aislang` (`aislang mcp-serve`):
+  with its `aislang_run_pipeline` tool, or with `aislang_chat_turn` on versions that do not
+  have that one yet. A version with neither is reported in Settings and by `zf analyze --check`
+  before anything is started.
 - **`./library`** is a link to the flight library, which the project mounts into the telemetry
   server. ZipFlight sets it before each run.
 - **Your telemetry goes to the model provider.** The digests and whatever the agents fetch

@@ -8,8 +8,6 @@ import {
   api,
   errorText,
   onEvent,
-  pickFolder,
-  pickProgram as pickProgram_,
   type AnalysisDone,
   type AnalysisRecord,
   type AnalysisReport,
@@ -22,6 +20,7 @@ import {
   type RunningAnalysis,
   type Statement,
 } from "./api";
+import { openAnalysisSettings } from "./AnalysisSetup";
 import { clock } from "./format";
 
 /** A number as the log's digests give it: four significant digits, no trailing zeros. */
@@ -420,21 +419,15 @@ function Running(props: { running: RunningAnalysis; onCancel: () => void }) {
   );
 }
 
-/** What stands in the way of a run, and where the project is looked for. */
-function Setup(props: { problems: string[]; project: string | null; busy: boolean; onRetry: () => void; onPickProject: () => void; onPickProgram: () => void }) {
+/** What stands in the way of a run. Where things are is set on the settings page. */
+function Setup(props: { problems: string[]; busy: boolean; onRetry: () => void }) {
   return (
     <div className="analysis-setup">
       <p><strong>An analysis cannot start yet.</strong></p>
       <ul className="plain">{props.problems.map((p, i) => <li key={i}>{p}</li>)}</ul>
-      {props.project && (
-        <p className="small muted">
-          The agents are the aiSlang project in <code>{props.project}</code>; its README says how to set it up.
-        </p>
-      )}
       <p className="setup-actions">
+        <button className="primary" onClick={openAnalysisSettings}>Open the analysis settings</button>
         <button onClick={props.onRetry} disabled={props.busy}>{props.busy ? "Checking…" : "Check again"}</button>
-        <button className="link" onClick={props.onPickProject}>Choose the agents' folder…</button>
-        <button className="link" onClick={props.onPickProgram}>Choose the aislang program…</button>
       </p>
     </div>
   );
@@ -447,7 +440,7 @@ export default function AnalysisPanel(props: { flightId: string; duration: numbe
   const [running, setRunning] = useState<RunningAnalysis | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [setup, setSetup] = useState<{ problems: string[]; project: string | null } | null>(null);
+  const [setup, setSetup] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback((id?: string) => {
@@ -493,36 +486,12 @@ export default function AnalysisPanel(props: { flightId: string; duration: numbe
       .catch((err: ApiError) => {
         if (err?.code === "analysis.setup") {
           const problems = err.message.split("\n").filter(Boolean);
-          setSetup({ problems, project: setup?.project ?? null });
-          // The check also says where the project is looked for.
-          api.analysisCheck(flightId).then((s) => setSetup({ problems: s.problems.length > 0 ? s.problems : problems, project: s.project })).catch(() => {});
+          setSetup(problems);
         } else {
           setFailure(errorText(err));
         }
       })
       .finally(() => setBusy(false));
-  };
-
-  const pickProject = async () => {
-    const folder = await pickFolder();
-    if (!folder) return;
-    try {
-      await api.setAnalysisProject(folder);
-      start();
-    } catch (err) {
-      setFailure(errorText(err));
-    }
-  };
-
-  const pickProgram = async () => {
-    const program = await pickProgram_();
-    if (!program) return;
-    try {
-      await api.setAislang(program);
-      start();
-    } catch (err) {
-      setFailure(errorText(err));
-    }
   };
 
   const cancel = () => { if (running) void api.cancelJob(running.job_id); };
@@ -533,7 +502,7 @@ export default function AnalysisPanel(props: { flightId: string; duration: numbe
     <div className="analysis">
       {failure && <p className="error">{failure}</p>}
       {running && <Running running={running} onCancel={cancel} />}
-      {!running && setup && <Setup problems={setup.problems} project={setup.project} busy={busy} onRetry={start} onPickProject={pickProject} onPickProgram={pickProgram} />}
+      {!running && setup && <Setup problems={setup} busy={busy} onRetry={start} />}
       {!running && !record && !setup && (
         <div className="analysis-empty">
           <p><strong>This flight has not been analysed.</strong></p>
@@ -547,7 +516,10 @@ export default function AnalysisPanel(props: { flightId: string; duration: numbe
             work, go to the model provider set up in the aiSlang project. A run takes a few minutes and costs a
             fraction of a dollar there.
           </p>
-          <p><button className="primary" onClick={start} disabled={busy}>{busy ? "Starting…" : "Analyse this flight"}</button></p>
+          <p className="setup-actions">
+            <button className="primary" onClick={start} disabled={busy}>{busy ? "Starting…" : "Analyse this flight"}</button>
+            <button className="link" onClick={openAnalysisSettings}>Analysis settings</button>
+          </p>
         </div>
       )}
       {record && (
@@ -570,7 +542,12 @@ export default function AnalysisPanel(props: { flightId: string; duration: numbe
               </span>
             )}
             </span>
-            {!running && <button onClick={start} disabled={busy}>{busy ? "Starting…" : "Analyse again"}</button>}
+            {!running && (
+              <span className="setup-actions">
+                <button className="link" onClick={openAnalysisSettings}>Settings</button>
+                <button onClick={start} disabled={busy}>{busy ? "Starting…" : "Analyse again"}</button>
+              </span>
+            )}
           </div>
           <Report {...shared} record={record} />
         </>

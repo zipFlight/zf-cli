@@ -12,13 +12,15 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use zf_model::CancelToken;
 
-use super::driver::AgentRunner;
+use super::driver::{ANALYZER_AGENT, AgentRunner};
+use super::groups::GROUPS;
 use crate::error::{Result, StoreError};
 
 pub const DEFAULT_LITELLM_URL: &str = "http://localhost:4000";
@@ -40,7 +42,43 @@ pub struct AislangRunner {
     pub litellm_url: String,
     /// Longest one agent turn may take.
     pub turn_timeout: Duration,
+    /// The tool of aiSlang's MCP server that runs one agent, once it has been asked for.
+    tool: OnceLock<std::result::Result<&'static str, String>>,
 }
+
+/// One thing an analysis needs, and whether it is there.
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    /// `agents`, `aislang`, `proxy`, `image` or `library`.
+    pub id: &'static str,
+    pub title: &'static str,
+    pub ok: bool,
+    /// What was found, or what is wrong and what to do about it.
+    pub detail: String,
+}
+
+impl Check {
+    fn ok(id: &'static str, title: &'static str, detail: impl Into<String>) -> Self {
+        Check {
+            id,
+            title,
+            ok: true,
+            detail: detail.into(),
+        }
+    }
+    fn missing(id: &'static str, title: &'static str, detail: impl Into<String>) -> Self {
+        Check {
+            id,
+            title,
+            ok: false,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// The tools of aiSlang's MCP server that run one agent, the preferred one first. The first
+/// came later; older versions have the second, which does the same for a single agent.
+const TURN_TOOLS: [&str; 2] = ["aislang_run_pipeline", "aislang_chat_turn"];
 
 /// Whether a file is there and may be run.
 fn runnable(path: &Path) -> bool {
@@ -106,6 +144,7 @@ impl AislangRunner {
             litellm_url: std::env::var("AISLANG_LITELLM_URL")
                 .unwrap_or_else(|_| DEFAULT_LITELLM_URL.to_string()),
             turn_timeout: Duration::from_secs(1200),
+            tool: OnceLock::new(),
         }
     }
 
@@ -172,32 +211,207 @@ impl AislangRunner {
     /// nothing was found; a run can still fail on what cannot be seen from here (the model
     /// provider's key, for one).
     pub fn preflight(&self, flight: Option<(&Path, &str)>) -> Vec<String> {
-        let mut problems = Vec::new();
+        self.checks(flight.map(|f| f.0), flight.map(|f| f.1))
+            .into_iter()
+            .filter(|c| !c.ok)
+            .map(|c| c.detail)
+            .collect()
+    }
+
+    /// Everything an analysis needs, each with what was found: the agents, the `aislang`
+    /// program, the model proxy, the telemetry server's image and, with a flight, whether
+    /// Docker can read the library. Takes a few seconds.
+    pub fn checks(&self, library: Option<&Path>, flight_id: Option<&str>) -> Vec<Check> {
+        let aislang = self.check_aislang();
+        let mut checks = vec![
+            self.check_agents(aislang.ok, library),
+            aislang,
+            self.check_proxy(),
+        ];
+        let image = self.check_image();
+        let built = image.ok;
+        checks.push(image);
+        if let (Some(library), Some(flight_id)) = (library, flight_id)
+            && built
+        {
+            checks.push(match self.probe_server(library, flight_id) {
+                None => Check::ok("library", "Flight library", "Docker can read the library"),
+                Some(problem) => Check::missing("library", "Flight library", problem),
+            });
+        }
+        checks
+    }
+
+    fn check_agents(&self, aislang_works: bool, library: Option<&Path>) -> Check {
+        const TITLE: &str = "Agents";
         let file = self.project.join(PROJECT_FILE);
         if !self.project.is_dir() {
             // An installed app has no source tree beside it: the folder it was built from
             // means nothing here, so it is not named.
-            problems.push(format!("The agents are not set up on this computer. They are the `analysis` folder of ZipFlight's source ({SOURCE_URL}): get it, follow its README, then choose that folder here or name it in ZF_ANALYSIS_DIR."));
-        } else if !file.is_file() {
-            problems.push(format!("There is no {PROJECT_FILE} in {}. Choose the `analysis` folder of ZipFlight's source, or name it in ZF_ANALYSIS_DIR.", self.project.display()));
+            return Check::missing(
+                "agents",
+                TITLE,
+                format!(
+                    "The agents are not set up on this computer. They are the `analysis` folder of ZipFlight's source ({SOURCE_URL}): get it, follow its README, then choose that folder in Settings (or name it in ZF_ANALYSIS_DIR)."
+                ),
+            );
         }
-        if self.version().is_none() {
-            if self.binary.components().count() > 1 {
-                problems.push(format!(
-                    "`{}` does not run. Choose the aislang program, or name it in ZF_AISLANG.",
-                    self.binary.display()
-                ));
-            } else {
-                problems.push("The `aislang` program was not found on the PATH, in ~/.cargo/bin or in ~/.local/bin. Install aiSlang, choose its program here, or name it in ZF_AISLANG.".into());
+        let Ok(source) = std::fs::read_to_string(&file) else {
+            return Check::missing(
+                "agents",
+                TITLE,
+                format!(
+                    "There is no {PROJECT_FILE} in {}. Choose the `analysis` folder of ZipFlight's source in Settings (or name it in ZF_ANALYSIS_DIR).",
+                    self.project.display()
+                ),
+            );
+        };
+        let wanted: Vec<&str> = GROUPS
+            .iter()
+            .map(|g| g.id)
+            .chain([ANALYZER_AGENT])
+            .collect();
+        let absent: Vec<&str> = wanted
+            .iter()
+            .copied()
+            .filter(|label| !source.contains(&format!("agent \"{label}\"")))
+            .collect();
+        if !absent.is_empty() {
+            return Check::missing(
+                "agents",
+                TITLE,
+                format!(
+                    "{PROJECT_FILE} in {} does not define the agents this version of ZipFlight asks: {}. Use the `analysis` folder that belongs to this version.",
+                    self.project.display(),
+                    absent.join(", ")
+                ),
+            );
+        }
+        // aiSlang wants the mounted folder to exist even to read the project: point the link
+        // at the library when it is known, and leave the question open when it is not.
+        if let Some(library) = library {
+            let _ = self.link_library(library);
+        }
+        if aislang_works && self.project.join(LIBRARY_LINK).exists() {
+            let said = Command::new(&self.binary)
+                .args(["validate", PROJECT_FILE])
+                .current_dir(&self.project)
+                .stdin(Stdio::null())
+                .output();
+            if let Ok(out) = said
+                && !out.status.success()
+            {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let text: String = text.trim().chars().take(400).collect();
+                return Check::missing(
+                    "agents",
+                    TITLE,
+                    format!(
+                        "This aislang does not accept the project in {}: {text}",
+                        self.project.display()
+                    ),
+                );
             }
         }
-        if !reachable(&self.litellm_url) {
-            problems.push(format!(
-                "No LiteLLM proxy answers at {}. Start the project's stack: `./stack.sh up` in {} (or set AISLANG_LITELLM_URL).",
-                self.litellm_url,
-                self.project.display()
-            ));
+        Check::ok(
+            "agents",
+            TITLE,
+            format!("{} agents in {}", wanted.len(), self.project.display()),
+        )
+    }
+
+    fn check_aislang(&self) -> Check {
+        const TITLE: &str = "aislang program";
+        let Some(version) = self.version() else {
+            return Check::missing(
+                "aislang",
+                TITLE,
+                if self.binary.components().count() > 1 {
+                    format!(
+                        "`{}` does not run as aislang. Choose the program in Settings, or name it in ZF_AISLANG.",
+                        self.binary.display()
+                    )
+                } else {
+                    "The `aislang` program was not found on the PATH, in ~/.cargo/bin or in ~/.local/bin. Install aiSlang, choose its program in Settings, or name it in ZF_AISLANG.".to_string()
+                },
+            );
+        };
+        match self.turn_tool() {
+            Ok(tool) if tool == TURN_TOOLS[0] => Check::ok(
+                "aislang",
+                TITLE,
+                format!("{version} at {}", self.binary.display()),
+            ),
+            Ok(_) => Check::ok(
+                "aislang",
+                TITLE,
+                format!(
+                    "{version} at {} (an older one: agents are run one turn at a time)",
+                    self.binary.display()
+                ),
+            ),
+            Err(why) => Check::missing(
+                "aislang",
+                TITLE,
+                format!(
+                    "{version} at {} cannot run the agents: {why}",
+                    self.binary.display()
+                ),
+            ),
         }
+    }
+
+    fn check_proxy(&self) -> Check {
+        const TITLE: &str = "Model proxy";
+        if !reachable(&self.litellm_url) {
+            return Check::missing(
+                "proxy",
+                TITLE,
+                format!(
+                    "No LiteLLM proxy answers at {}. Start the project's stack: `./stack.sh up` in {} (or set AISLANG_LITELLM_URL).",
+                    self.litellm_url,
+                    self.project.display()
+                ),
+            );
+        }
+        // The proxy serves models under the names the project gives them. One started for
+        // another aiSlang project answers too, and every agent here would then fail.
+        let source = std::fs::read_to_string(self.project.join(PROJECT_FILE)).unwrap_or_default();
+        let models = model_labels(&source);
+        if let Some((200, body)) = http_get(&self.litellm_url, "/v1/models")
+            && !models.is_empty()
+        {
+            let absent: Vec<&str> = models
+                .iter()
+                .map(String::as_str)
+                .filter(|m| !body.contains(&format!("\"{m}\"")))
+                .collect();
+            if !absent.is_empty() {
+                return Check::missing(
+                    "proxy",
+                    TITLE,
+                    format!(
+                        "A LiteLLM proxy answers at {}, but it does not serve this project's models ({}): the stack of another aiSlang project is probably up. Stop that one, then run `./stack.sh up` in {}.",
+                        self.litellm_url,
+                        absent.join(", "),
+                        self.project.display()
+                    ),
+                );
+            }
+        }
+        Check::ok(
+            "proxy",
+            TITLE,
+            format!("LiteLLM answers at {}", self.litellm_url),
+        )
+    }
+
+    fn check_image(&self) -> Check {
+        const TITLE: &str = "Telemetry server";
         let image = Command::new("docker")
             .args(["image", "inspect", MCP_IMAGE])
             .stdin(Stdio::null())
@@ -205,25 +419,126 @@ impl AislangRunner {
             .stderr(Stdio::piped())
             .output();
         match image {
-            Err(_) => problems.push("`docker` does not run: aiSlang needs it to start the telemetry server for the agents.".into()),
+            Err(_) => Check::missing(
+                "image",
+                TITLE,
+                "`docker` does not run: aiSlang needs it to start the telemetry server for the agents.",
+            ),
             Ok(out) if !out.status.success() => {
                 let said = String::from_utf8_lossy(&out.stderr);
                 if said.to_lowercase().contains("no such image") {
-                    problems.push(format!("The telemetry server's image {MCP_IMAGE} is not built. Run `./stack.sh image` in {}.", self.project.display()));
+                    Check::missing(
+                        "image",
+                        TITLE,
+                        format!(
+                            "The telemetry server's image {MCP_IMAGE} is not built. Run `./stack.sh image` in {}.",
+                            self.project.display()
+                        ),
+                    )
                 } else {
                     let said: String = said.trim().chars().take(200).collect();
-                    problems.push(format!("Docker does not answer ({said}): aiSlang needs it to start the telemetry server for the agents."));
+                    Check::missing(
+                        "image",
+                        TITLE,
+                        format!(
+                            "Docker does not answer ({said}): aiSlang needs it to start the telemetry server for the agents."
+                        ),
+                    )
                 }
             }
-            Ok(_) => {
-                if let Some((library, flight_id)) = flight
-                    && let Some(problem) = self.probe_server(library, flight_id)
-                {
-                    problems.push(problem);
-                }
-            }
+            Ok(_) => Check::ok("image", TITLE, format!("{MCP_IMAGE} is built")),
         }
-        problems
+    }
+
+    /// Which tool of this aislang's MCP server runs one agent. Asked once per runner.
+    fn turn_tool(&self) -> Result<&'static str> {
+        self.tool
+            .get_or_init(|| {
+                let mut session = self.open_session(&CancelToken::new()).map_err(|e| e.to_string())?;
+                session.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).map_err(|e| e.to_string())?;
+                let listed = session
+                    .wait(2, Instant::now() + Duration::from_secs(60), &CancelToken::new(), &mut |_| {})
+                    .map_err(|e| e.to_string())?;
+                let names: Vec<&str> = listed["tools"].as_array().map(|tools| tools.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
+                TURN_TOOLS.into_iter().find(|tool| names.contains(tool)).ok_or_else(|| {
+                    format!("its MCP server offers neither {} nor {}. Install a newer aiSlang, or choose another program in Settings", TURN_TOOLS[0], TURN_TOOLS[1])
+                })
+            })
+            .clone()
+            .map_err(StoreError::Invalid)
+    }
+
+    /// Starts `aislang mcp-serve` and greets it.
+    fn open_session(&self, cancel: &CancelToken) -> Result<Session> {
+        let mut child = Command::new(&self.binary)
+            .args(["mcp-serve", "--stdio"])
+            .current_dir(if self.project.is_dir() {
+                self.project.as_path()
+            } else {
+                Path::new(".")
+            })
+            .env("AISLANG_LITELLM_URL", &self.litellm_url)
+            .env(
+                "AISLANG_LITELLM_TIMEOUT_SECS",
+                self.turn_timeout.as_secs().to_string(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| {
+                StoreError::Invalid(format!(
+                    "`{}` could not be started: {err}",
+                    self.binary.display()
+                ))
+            })?;
+        let (sender, lines) = mpsc::channel();
+        let stdout = child.stdout.take().expect("piped");
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let errors = Arc::new(Mutex::new(VecDeque::new()));
+        let stderr = child.stderr.take().expect("piped");
+        let kept = errors.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if let Ok(mut tail) = kept.lock() {
+                    tail.push_back(line);
+                    if tail.len() > 12 {
+                        tail.pop_front();
+                    }
+                }
+            }
+        });
+        let mut session = Session {
+            child,
+            lines,
+            errors,
+        };
+        session.send(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "zipflight", "version": env!("CARGO_PKG_VERSION")},
+            }}),
+        )?;
+        session.wait(
+            1,
+            Instant::now() + Duration::from_secs(60),
+            cancel,
+            &mut |_| {},
+        )?;
+        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(session)
     }
 
     /// Starts the telemetry server the way aiSlang does and asks it about one flight. Returns
@@ -284,6 +599,47 @@ impl AislangRunner {
             }
         }
     }
+}
+
+/// The labels of the `model` blocks of a project: the names its proxy serves them under.
+fn model_labels(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("model \""))
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A plain GET over `http://`, for asking the proxy what it serves. `None` when the address
+/// is not plain HTTP or nothing sensible comes back.
+fn http_get(url: &str, path: &str) -> Option<(u16, String)> {
+    use std::io::Read;
+    let rest = url.strip_prefix("http://")?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let address = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
+    let address = address.to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .ok()?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.0\r\nHost: {authority}\r\nAccept: application/json\r\n\r\n"
+    )
+    .ok()?;
+    let mut reply = Vec::new();
+    // A reply cut short by the time limit is still good for its first line and what came.
+    let _ = stream.take(1 << 20).read_to_end(&mut reply);
+    let reply = String::from_utf8_lossy(&reply);
+    let (head, body) = reply.split_once("\r\n\r\n")?;
+    let status = head.split_whitespace().nth(1)?.parse().ok()?;
+    Some((status, body.to_string()))
 }
 
 /// Whether something accepts connections at the host and port of a URL.
@@ -453,77 +809,23 @@ impl AgentRunner for AislangRunner {
         progress: &mut dyn FnMut(String),
         cancel: &CancelToken,
     ) -> Result<String> {
-        let mut child = Command::new(&self.binary)
-            .args(["mcp-serve", "--stdio"])
-            .current_dir(&self.project)
-            .env("AISLANG_LITELLM_URL", &self.litellm_url)
-            .env(
-                "AISLANG_LITELLM_TIMEOUT_SECS",
-                self.turn_timeout.as_secs().to_string(),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                StoreError::Invalid(format!(
-                    "`{}` could not be started: {err}",
-                    self.binary.display()
-                ))
-            })?;
-        let (sender, lines) = mpsc::channel();
-        let stdout = child.stdout.take().expect("piped");
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let errors = Arc::new(Mutex::new(VecDeque::new()));
-        let stderr = child.stderr.take().expect("piped");
-        let kept = errors.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Ok(mut tail) = kept.lock() {
-                    tail.push_back(line);
-                    if tail.len() > 12 {
-                        tail.pop_front();
-                    }
-                }
-            }
-        });
-        let mut session = Session {
-            child,
-            lines,
-            errors,
+        // Older versions of aiSlang have no `aislang_run_pipeline`; `aislang_chat_turn` runs
+        // one agent the same way and names it differently.
+        let tool = self.turn_tool()?;
+        let label = if tool == TURN_TOOLS[0] {
+            "pattern_label"
+        } else {
+            "agent_label"
         };
+        let mut session = self.open_session(cancel)?;
         let until = Instant::now() + self.turn_timeout;
         session.send(
-            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "zipflight", "version": env!("CARGO_PKG_VERSION")},
-            }}),
-        )?;
-        session.wait(
-            1,
-            Instant::now() + Duration::from_secs(60),
-            cancel,
-            progress,
-        )?;
-        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
-        session.send(
             &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-                "name": "aislang_run_pipeline",
+                "name": tool,
                 "arguments": {
                     "source_path": self.project.join(PROJECT_FILE).to_string_lossy(),
-                    "pattern_label": agent,
+                    "source_dir": self.project.to_string_lossy(),
+                    label: agent,
                     "user_input": input,
                 },
                 "_meta": {"progressToken": format!("zf-{agent}")},
@@ -580,6 +882,12 @@ mod tests {
     /// transcript. `reply` is the agent's final reply inside that transcript.
     #[cfg(unix)]
     fn fake_aislang(dir: &std::path::Path, reply: &str) -> std::path::PathBuf {
+        fake_aislang_with(dir, reply, "aislang_run_pipeline")
+    }
+
+    /// The same, offering `tool` as the one that runs an agent.
+    #[cfg(unix)]
+    fn fake_aislang_with(dir: &std::path::Path, reply: &str, tool: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let transcript =
             serde_json::to_string(&format!("▸ power\nworking\n── final reply ──\n{reply}"))
@@ -591,7 +899,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
       printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"0"}}}}}}' ;;
-    *'"method":"tools/call"'*)
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"tools":[{{"name":"aislang_validate"}},{{"name":"{tool}"}}]}}}}' ;;
+    *'"name":"{tool}"'*)
       printf '%s\n' 'a log line that is not JSON'
       printf '%s\n' '{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"progressToken":"zf-power","progress":1,"message":"calling zipflight__metric_stats"}}}}'
       printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"content":[{{"type":"text","text":{transcript}}}],"isError":false}}}}' ;;
@@ -599,7 +909,7 @@ while IFS= read -r line; do
 done
 "#
         );
-        let path = dir.join("aislang");
+        let path = dir.join(format!("aislang-{tool}"));
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
@@ -705,6 +1015,33 @@ done
             .run("power", "{}", &mut |_| {}, &CancelToken::new())
             .unwrap_err();
         assert!(err.to_string().contains("Raise the budget"), "{err}");
+
+        // An older aislang has no `aislang_run_pipeline`: its `aislang_chat_turn` is used.
+        let mut older = AislangRunner::new(&dir);
+        older.binary = fake_aislang_with(&dir, r#"{"group":"power"}"#, "aislang_chat_turn");
+        assert_eq!(
+            older
+                .run("power", "{}", &mut |_| {}, &CancelToken::new())
+                .unwrap(),
+            r#"{"group":"power"}"#
+        );
+        let check = older.check_aislang();
+        assert!(check.ok && check.detail.contains("older"), "{check:?}");
+        // One with neither is said to be unusable before anything is run with it.
+        let mut useless = AislangRunner::new(&dir);
+        useless.binary = fake_aislang_with(&dir, "{}", "aislang_plan");
+        let check = useless.check_aislang();
+        assert!(!check.ok && check.detail.contains("neither"), "{check:?}");
+        let err = useless
+            .run("power", "{}", &mut |_| {}, &CancelToken::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("neither"), "{err}");
+        assert_eq!(
+            super::model_labels(
+                "  model \"specialist\" {\n  model \"lead\" {\n agent \"x\" { model = model.lead }"
+            ),
+            ["specialist", "lead"]
+        );
 
         // The link to the library is made, moved, and never put over a real folder.
         let (first, second) = (dir.join("lib-a"), dir.join("lib-b"));

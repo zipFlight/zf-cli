@@ -646,3 +646,22 @@ select.quiet:hover, select.quiet:focus { background: var(--hover); }
 .privacy li { margin: 0.3rem 0; }
 .privacy a { color: var(--series); }
 .setup-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
+
+/* Settings: where the analysis agents and aislang are, and what an analysis still needs. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.analysis-settings { scroll-margin-top: 1rem; }
+.setup-places { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 1rem; align-items: baseline; margin: 0.6rem 0; }
+.setup-places dt { color: var(--ink-2); }
+.setup-places dd { margin: 0; display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; align-items: baseline; min-width: 0; }
+.setup-places code { overflow-wrap: anywhere; }
+.setup-checks { list-style: none; margin: 0.8rem 0; padding: 0; border-top: 1px solid var(--line); }
+.setup-checks li { display: grid; grid-template-columns: 1.4rem 9.5rem 1fr; gap: 0 0.5rem; align-items: baseline; padding: 0.35rem 0; border-bottom: 1px solid var(--line); }
+.setup-mark { text-align: center; color: var(--ink-2); }
+.setup-checks li.off .setup-mark { color: var(--critical); font-weight: 700; }
+.setup-title { font-weight: 600; }
+.setup-detail { color: var(--ink-2); overflow-wrap: anywhere; min-width: 0; }
+.setup-checks li.off .setup-detail { color: var(--ink); }
+@media (max-width: 700px) {
+  .setup-checks li { grid-template-columns: 1.4rem 1fr; }
+  .setup-detail { grid-column: 2; }
+}

@@ -391,7 +391,18 @@ export async function mockCall(command: string, args: Record<string, unknown>): 
       return { ids: stored.map((r) => r.id), record, running: null };
     }
     case "analysis_check":
-      return { project: "/home/you/zipflight/analysis", aislang: "aislang 0.5.0", problems: [] };
+      return {
+        project: "/home/you/zipflight/analysis", project_from: "source",
+        aislang: "/home/you/.cargo/bin/aislang", aislang_from: "found",
+        checks: [
+          { id: "agents", title: "Agents", ok: true, detail: "9 agents in /home/you/zipflight/analysis" },
+          { id: "aislang", title: "aislang program", ok: true, detail: "aislang 0.5.0 at /home/you/.cargo/bin/aislang" },
+          { id: "proxy", title: "Model proxy", ok: true, detail: "LiteLLM answers at http://localhost:4000" },
+          { id: "image", title: "Telemetry server", ok: true, detail: "zipflight.local/zf-mcp:local is built" },
+          ...(args.flightId ? [{ id: "library", title: "Flight library", ok: true, detail: "Docker can read the library" }] : []),
+        ],
+        problems: [],
+      };
     case "analysis_set_aislang":
       return "aislang 0.5.0";
     case "analysis_set_project":

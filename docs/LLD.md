@@ -714,11 +714,22 @@ lowest and highest value drawn in.
 for the agents that turns crossed limits into findings without any model (for tests and for
 trying the app's side).
 
-**Settings.** `ZF_ANALYSIS_DIR` (the project's folder; else the one chosen in the Analysis tab,
-else `analysis/` of the source tree the program was built from, which an installed app does not
-have), `ZF_AISLANG` (the `aislang` program; else the one chosen in the Analysis tab, else the
-`PATH`, `~/.cargo/bin`, `~/.local/bin`: an app started from the desktop does not get a terminal's
-`PATH`), `AISLANG_LITELLM_URL` (the model proxy, default `http://localhost:4000`).
+**Settings.** Settings → Flight analysis shows the agents' folder and the `aislang` program in
+use, lets the user choose either (`analysis_set_project`, `analysis_set_aislang`; kept in the
+app's settings file), and lists what `analysis_check` finds, item by item: the agents (all nine
+labels in `flight_analysis.ais`, and `aislang validate` accepts it), the program (it runs, and its
+MCP server has a tool that runs one agent), the model proxy (it answers and serves this project's
+model names, so a stack of another aiSlang project on the same port is told apart), the telemetry
+server's image, and, for a flight, whether Docker can read the library. The Analysis tab only
+points there. The same checks run before every analysis and in `zf analyze --check`.
+Order of places: `ZF_ANALYSIS_DIR`, else the chosen folder, else `analysis/` of the source tree the
+program was built from (an installed app has none); `ZF_AISLANG`, else the chosen program, else
+the `PATH`, `~/.cargo/bin`, `~/.local/bin` (an app started from the desktop does not get a
+terminal's `PATH`). `AISLANG_LITELLM_URL` names the proxy, default `http://localhost:4000`.
+
+**Which aiSlang.** One agent turn is a call of `aislang_run_pipeline`, or of `aislang_chat_turn`
+where the installed aiSlang does not have the former yet; the runner asks `tools/list` once and
+takes what is there. A program with neither is reported by the checks, not by a failed run.
 
 **Limits of aiSlang that shape this** (version 0.5.0-dev): no fan-out or agent-as-tool; no reply
 schema enforcement; no `max_tokens` on requests (`analysis/tools/litellm_max_tokens.py` sets it in
